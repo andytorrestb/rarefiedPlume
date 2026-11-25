@@ -256,8 +256,8 @@ mesh:
 meta:
   solver: uniGasFoam hybrid USP-DSMC
   study: Plate-impingement Kn sweep on uniGasFoam hybrid USP-DSMC
-  unigas_branch: dsmc-time-step-limit
-  unigas_commit: bd8ba5c3d9ffbbf95a30629eae7012b913188f4a
+  unigas_branch: fix/zero-init-vol-fields
+  unigas_commit: ce427b37902c43a65552d5dd4cdb7dbfe32db1ec
   case_name: Kn100_zD50
   kn_case: Kn100
   knudsen: 100.0
