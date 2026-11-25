@@ -1,59 +1,100 @@
 #!/bin/bash
 #
-# Submit the whole Kn sweep unattended, within VEGA's 4-queued-jobs-per-user
-# limit. Runs on the LOGIN node in the background; it only sleeps and calls
-# showq/msub every POLL seconds (default 1 h; negligible CPU). Start it from here:
+# Submit the cai2012-unigas Kn sweep AND the 21-case plate-unigas sweep
+# unattended, within VEGA's 4-queued-jobs-per-user limit. Runs on the LOGIN
+# node in the background; it only sleeps and calls showq/msub every POLL
+# seconds (default 1 h; negligible CPU). Start it from here:
 #
 #     cd cases/cai2012-unigas
 #     nohup setsid bash runSweep.sh > sweep/sweep.out 2>&1 < /dev/null &
 #
-#     tail -f sweep/sweep.log        # progress
-#     cat sweep/*.state              # per-case state
-#     kill "$(cat sweep/sweep.pid)"  # stop submitting (queued jobs stay queued)
+#     tail -f sweep/sweep.log                 # progress, both families
+#     cat sweep/*.state sweep/plate/*.state   # per-case state
+#     kill "$(cat sweep/sweep.pid)"           # stop submitting (queued jobs stay queued)
 #
-# Order:
-#   1. runMeshAll.sh (generate, validate, mesh all seven); abort if it fails
-#   2. runCase.sh per case, in CASES order, as queue slots free up
-#      (Kn0p1 on normalq 24 h, the rest on the script's longq 120 h)
-#   3. when a run job leaves the queue: finished -> runPost.sh (Cai comparison,
-#      normalq, 32 cores); not finished (walltime) -> resubmit runCase.sh,
-#      at most MAX_TRIES runs in total; then the case is marked failed
-#   4. exit when every case is done or failed
+# Each poll, in order (both families share the 4 slots; cai2012 goes first):
+#   cai2012-unigas (Cases/<case>, state sweep/<case>.state):
+#     1. runMeshAll.sh once (generate, validate, mesh all seven); abort if it fails
+#     2. runCase.sh per case, in CASES order (Kn0p1 on normalq 24 h, the rest
+#        on the script's longq 120 h)
+#     3. a run job that left the queue: finished -> runPost.sh (normalq, 32
+#        cores); not finished (walltime) -> resubmit, at most MAX_TRIES runs
+#   plate-unigas ($PLATE/Cases/<case>, state sweep/plate/<case>.state), in
+#   PLATE_CASES order (cheapest first), one job per case at a time:
+#     pending -> meshing (runMesh.sh) -> ready -> running (runCase.sh, resubmitted
+#     on walltime up to MAX_TRIES) -> needpost -> post (runPost.sh) -> done;
+#     terminal failures: meshfailed, failed, postfailed. Queue, nodes and
+#     walltime come from each script's #PBS lines.
+# Exits when neither family has anything left.
 #
-# Safe to restart: state lives in sweep/; a re-run picks up where it stopped
-# (delete sweep/ to start over). Never touches a job it did not submit.
+# Safe to restart: state lives in sweep/; a re-run picks up where it stopped.
+# Never touches a job it did not submit. A poll whose showq fails is skipped
+# (an empty queue would otherwise make every running job look ended).
+#
+# Environment knobs (tests and the pre-restart check):
+#   DRY_RUN=1            print 'DRY msub <dir> <args>' and log to stdout; write no
+#                        state, ignore the pid file; one pass (implies ONESHOT)
+#   ONESHOT=1            one poll pass, then exit
+#   PRINT_PLATE_CASES=1  print the plate case order and exit
+#   SWEEP_ENV  (./hpc_env.sh)              file sourced for msub/showq/python
+#   PYTHON     (python)                    interpreter for the 'finished' checks
+#   PLATE      (<this dir>/../plate-unigas) the plate family root
 set -o pipefail   # not -u: hpc_env.sh (Lmod, OpenFOAM) refuses it
 cd "$(dirname "$0")" || exit 1
 FAMILY=$PWD
+PLATE=${PLATE:-$FAMILY/../plate-unigas}
 USER_NAME=$(id -un)
 POLL=${POLL:-3600}   # seconds between queue checks
 MAX_QUEUED=${MAX_QUEUED:-4}
 MAX_TRIES=${MAX_TRIES:-15}   # Kn0p0001 needs ~10 x 120 h runs (2026-11-24 estimate)
 GRACE=180   # seconds after msub before a job missing from showq counts as ended
+DRY_RUN=${DRY_RUN:-0}
+ONESHOT=${ONESHOT:-0}
+[ "$DRY_RUN" = 1 ] && ONESHOT=1
 CASES=(Kn0p1_np1x Kn1_np1x Kn10_np1x Kn100_np1x Kn0p01_np1x Kn0p001_np1x Kn0p0001_np1x)
+PLATE_CASES=()
+for kn in Kn100 Kn10 Kn1 Kn0p1 Kn0p01 Kn0p001 Kn0p0001; do
+    for zd in 25 50 100; do PLATE_CASES+=("${kn}_zD${zd}"); done
+done
+if [ "${PRINT_PLATE_CASES:-0}" = 1 ]; then printf '%s\n' "${PLATE_CASES[@]}"; exit 0; fi
 
+exec 3>&1   # the real stdout, for DRY_RUN lines printed inside $(submit ...)
 STATE=$FAMILY/sweep
-mkdir -p "$STATE"
 LOG=$STATE/sweep.log
-log() { printf '%s  %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
+log() {
+    if [ "$DRY_RUN" = 1 ]; then printf '%s\n' "$*"; else printf '%s  %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; fi
+}
 
-if [ -f "$STATE/sweep.pid" ] && kill -0 "$(cat "$STATE/sweep.pid")" 2>/dev/null; then
-    echo "runSweep: already running as PID $(cat "$STATE/sweep.pid")" >&2; exit 1
+if [ "$DRY_RUN" != 1 ]; then
+    mkdir -p "$STATE/plate"
+    if [ -f "$STATE/sweep.pid" ] && kill -0 "$(cat "$STATE/sweep.pid")" 2>/dev/null; then
+        echo "runSweep: already running as PID $(cat "$STATE/sweep.pid")" >&2; exit 1
+    fi
+    echo $$ > "$STATE/sweep.pid"
+    trap 'log "submitter stopped (signal)"; rm -f "$STATE/sweep.pid"; exit 1' INT TERM
 fi
-echo $$ > "$STATE/sweep.pid"
-trap 'log "submitter stopped (signal)"; rm -f "$STATE/sweep.pid"; exit 1' INT TERM
+stop() { [ "$DRY_RUN" = 1 ] || rm -f "$STATE/sweep.pid"; exit "${1:-0}"; }
 
 # The environment, once (python + venv for the 'finished' check; msub/showq).
-source ./hpc_env.sh >> "$STATE/env.log" 2>&1 || { log "FAILED: hpc_env.sh"; exit 1; }
+# shellcheck disable=SC1090
+source "${SWEEP_ENV:-./hpc_env.sh}" >> "$STATE/env.log" 2>&1 || { log "FAILED: ${SWEEP_ENV:-./hpc_env.sh}"; stop 1; }
+PYTHON=${PYTHON:-python}
 
 # ---- helpers ---------------------------------------------------------------
 # state file per job key: "phase jobid tries submitted_epoch"
 get()  { [ -f "$STATE/$1.state" ] && cat "$STATE/$1.state" || echo "pending - 0 0"; }
-put()  { echo "$2 $3 $4 $5" > "$STATE/$1.state"; }
+put()  { [ "$DRY_RUN" = 1 ] || echo "$2 $3 $4 $5" > "$STATE/$1.state"; }
 
-queued_ids() { showq -u "$USER_NAME" 2>/dev/null | awk -v u="$USER_NAME" '$2==u {print $1}'; }
-n_queued()   { queued_ids | wc -l; }
-in_queue()   { queued_ids | grep -qx "$1"; }
+# showq is read once per poll into QUEUE; refresh_queue fails if showq did.
+QUEUE=""
+refresh_queue() {
+    local out
+    out=$(showq -u "$USER_NAME" 2>/dev/null) || return 1
+    grep -q '^Total jobs' <<< "$out" || return 1
+    QUEUE=$(awk -v u="$USER_NAME" '$2==u {print $1}' <<< "$out")
+}
+n_queued() { [ -z "$QUEUE" ] && echo 0 || wc -l <<< "$QUEUE"; }
+in_queue() { grep -qx "$1" <<< "$QUEUE"; }
 ended() {    # jobid submitted_epoch
     [ "$1" = "-" ] && return 1
     in_queue "$1" && return 1
@@ -62,31 +103,33 @@ ended() {    # jobid submitted_epoch
 
 submit() {   # dir, msub args... ; prints the job id
     local dir=$1; shift
+    if [ "$DRY_RUN" = 1 ]; then echo "DRY msub $dir $*" >&3; echo dry; return; fi
     (cd "$dir" && msub "$@" 2>>"$STATE/msub.err") | tr -d '[:space:]'
 }
 
-# ---- 1. mesh ----------------------------------------------------------------
+# ---- cai2012: 1. mesh (once) --------------------------------------------------
 read -r phase id tries t0 < <(get mesh)
 if [ "$phase" = pending ]; then
     id=$(submit "$FAMILY" runMeshAll.sh)
-    [ -n "$id" ] || { log "FAILED: msub runMeshAll.sh (see msub.err)"; exit 1; }
+    [ -n "$id" ] || { log "FAILED: msub runMeshAll.sh (see msub.err)"; stop 1; }
     put mesh running "$id" 1 "$(date +%s)"; t0=$(date +%s); phase=running
     log "submitted runMeshAll.sh as $id"
 fi
 while [ "$phase" = running ]; do
-    if ended "$id" "$t0"; then
+    if refresh_queue && ended "$id" "$t0"; then
         if grep -q '^FAILED' "$FAMILY"/ugf-meshall.e"$id" 2>/dev/null || [ ! -f manifest-unigas.yaml ]; then
             put mesh failed "$id" 1 "$t0"; log "FAILED: runMeshAll.sh $id; see ugf-meshall.e$id. Stopping."
-            rm -f "$STATE/sweep.pid"; exit 1
+            stop 1
         fi
         put mesh done "$id" 1 "$t0"; phase=done; log "mesh $id done"
     else
+        [ "$ONESHOT" = 1 ] && stop 0
         sleep "$POLL"
     fi
 done
-[ "$phase" = done ] || { log "mesh is '$phase'; stopping"; exit 1; }
+[ "$phase" = done ] || { log "mesh is '$phase'; stopping"; stop 1; }
 
-# ---- 2-3. runs and posts ----------------------------------------------------
+# ---- cai2012: 2-3. runs and posts ----------------------------------------------
 run_args() {  # case -> msub args for runCase.sh
     local short=${1%_np1x}
     if [ "$1" = Kn0p1_np1x ]; then
@@ -96,11 +139,10 @@ run_args() {  # case -> msub args for runCase.sh
     fi
 }
 post_args() { echo "-q normalq -l nodes=1:ppn=32,walltime=24:00:00 -N ugf-post-${1%_np1x} runPost.sh"; }
-finished() { python -m plumetools.cai2012ugf.hpc finished "$FAMILY/Cases/$1" >/dev/null 2>&1; }
+finished() { "$PYTHON" -m plumetools.cai2012ugf.hpc finished "$FAMILY/Cases/$1" >/dev/null 2>&1; }
 
-while :; do
-    remaining=0
-    nq=$(n_queued)   # counted once per poll; showq can lag a fresh msub
+cai_pass() {   # uses and updates nq, remaining
+    local c phase id tries t0 dir new
     for c in "${CASES[@]}"; do
         read -r phase id tries t0 < <(get "$c")
         dir=$FAMILY/Cases/$c
@@ -108,16 +150,15 @@ while :; do
             pending|resume|needpost)
                 remaining=1
                 [ "$nq" -lt "$MAX_QUEUED" ] || continue
-                nq=$((nq + 1))
                 if [ "$phase" = needpost ]; then
                     # shellcheck disable=SC2046
                     new=$(submit "$dir" $(post_args "$c"))
-                    [ -n "$new" ] && { put "$c" post "$new" "$tries" "$(date +%s)"; log "$c: submitted runPost.sh as $new"; } \
+                    [ -n "$new" ] && { nq=$((nq + 1)); put "$c" post "$new" "$tries" "$(date +%s)"; log "$c: submitted runPost.sh as $new"; } \
                                   || log "$c: msub runPost.sh failed (see msub.err); will retry"
                 else
                     # shellcheck disable=SC2046
                     new=$(submit "$dir" $(run_args "$c"))
-                    [ -n "$new" ] && { put "$c" running "$new" $((tries + 1)) "$(date +%s)"; log "$c: submitted runCase.sh as $new (try $((tries + 1)))"; } \
+                    [ -n "$new" ] && { nq=$((nq + 1)); put "$c" running "$new" $((tries + 1)) "$(date +%s)"; log "$c: submitted runCase.sh as $new (try $((tries + 1)))"; } \
                                   || log "$c: msub runCase.sh failed (see msub.err); will retry"
                 fi ;;
             running)
@@ -140,8 +181,93 @@ while :; do
                 fi ;;
         esac
     done
-    [ "$remaining" -eq 1 ] || break
+}
+
+# ---- plate-unigas: mesh -> run -> post per case ------------------------------
+plate_finished() { "$PYTHON" -m plumetools.plateugf finished "$1" >/dev/null 2>&1; }
+plate_meshed() {   # dir case jobid
+    ! grep -qs '^FAILED' "$1/pm-$2.e$3" \
+        && [ -f "$1/constant/polyMesh/owner" ] && [ -f "$1/0/decompositionWeight" ]
+}
+
+plate_step() {   # case: advance an ended job, then submit the next job if a slot is free
+    local c=$1 key=plate/$1 dir=$PLATE/Cases/$1 phase id tries t0 new
+    read -r phase id tries t0 < <(get "$key")
+    case "$phase" in
+        done|meshfailed|failed|postfailed) return ;;
+    esac
+    remaining=1
+    case "$phase" in
+        meshing)
+            ended "$id" "$t0" || return
+            if plate_meshed "$dir" "$c" "$id"; then
+                phase=ready; put "$key" ready - "$tries" 0; log "$key: mesh $id done"
+            else
+                put "$key" meshfailed "$id" "$tries" "$t0"
+                log "$key: mesh $id FAILED (no polyMesh/owner or 0/decompositionWeight, or FAILED in pm-$c.e$id); see $dir/log.*"
+                return
+            fi ;;
+        running)
+            ended "$id" "$t0" || return
+            if plate_finished "$dir"; then
+                phase=needpost; put "$key" needpost - "$tries" 0; log "$key: run $id finished"
+            elif [ "$tries" -lt "$MAX_TRIES" ]; then
+                phase=resume; put "$key" resume - "$tries" 0; log "$key: run $id ended unfinished (walltime?); will resubmit"
+            else
+                put "$key" failed "$id" "$tries" "$t0"; log "$key: FAILED after $tries run(s); see $dir/error.log and pr-$c.e$id"
+                return
+            fi ;;
+        post)
+            ended "$id" "$t0" || return
+            if grep -qs '^FAILED' "$dir/pp-$c.e$id"; then
+                put "$key" postfailed "$id" "$tries" "$t0"; log "$key: runPost $id FAILED; see $dir/pp-$c.e$id"
+            else
+                put "$key" done "$id" "$tries" "$t0"; log "$key: done; results in $dir/results"
+            fi
+            return ;;
+    esac
+    # phase is now pending, ready, resume or needpost: one job to submit
+    [ "$nq" -lt "$MAX_QUEUED" ] || return
+    case "$phase" in
+        pending)
+            new=$(submit "$dir" -N "pm-$c" runMesh.sh)
+            [ -n "$new" ] && { put "$key" meshing "$new" "$tries" "$(date +%s)"; log "$key: submitted runMesh.sh as $new"; } ;;
+        ready|resume)
+            new=$(submit "$dir" -N "pr-$c" runCase.sh)
+            [ -n "$new" ] && { put "$key" running "$new" $((tries + 1)) "$(date +%s)"; log "$key: submitted runCase.sh as $new (try $((tries + 1)))"; } ;;
+        needpost)
+            new=$(submit "$dir" -N "pp-$c" runPost.sh)
+            [ -n "$new" ] && { put "$key" post "$new" "$tries" "$(date +%s)"; log "$key: submitted runPost.sh as $new"; } ;;
+        *)
+            log "$key: unknown phase '$phase'; left alone"; return ;;
+    esac
+    if [ -n "$new" ]; then nq=$((nq + 1)); else log "$key: msub failed in phase $phase (see msub.err); will retry"; fi
+}
+
+plate_pass() {
+    local c
+    for c in "${PLATE_CASES[@]}"; do plate_step "$c"; done
+}
+
+# ---- main loop ----------------------------------------------------------------
+while :; do
+    if refresh_queue; then
+        remaining=0
+        nq=$(n_queued)   # counted once per poll; showq can lag a fresh msub
+        cai_pass
+        plate_pass
+        [ "$remaining" -eq 1 ] || break
+    else
+        remaining=1
+        log "showq failed; skipping this poll"
+    fi
+    [ "$ONESHOT" = 1 ] && stop 0
     sleep "$POLL"
 done
-log "sweep complete: $(cd "$STATE" && for c in "${CASES[@]}"; do printf '%s=%s ' "${c%_np1x}" "$(cut -d' ' -f1 "$c.state")"; done)"
-rm -f "$STATE/sweep.pid"
+summary() {   # family-prefixed final phase of every case
+    local c
+    for c in "${CASES[@]}"; do printf '%s=%s ' "${c%_np1x}" "$(get "$c" | cut -d' ' -f1)"; done
+    for c in "${PLATE_CASES[@]}"; do printf 'plate/%s=%s ' "$c" "$(get "plate/$c" | cut -d' ' -f1)"; done
+}
+log "sweep complete: $(summary)"
+stop 0
