@@ -17,8 +17,8 @@ kn_cases:
   - {name: Kn1, Kn: 1.0}
   - {name: Kn0p1, Kn: 0.1}
   - {name: Kn0p01, Kn: 0.01}
-  - {name: Kn0p001, Kn: 0.001}
-  - {name: Kn0p0001, Kn: 0.0001}
+  - {name: Kn0p001, Kn: 0.001, n_subdomains: 384}            # 2 nodes x 192
+  - {name: Kn0p0001, Kn: 0.0001, n_subdomains: 384, mesh_walltime: "120:00:00"}
 
 # [OWNER] plate stand-off, exit plane to the plate's upstream face, in D.
 standoffs_over_D: [25, 50, 100]

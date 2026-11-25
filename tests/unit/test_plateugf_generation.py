@@ -87,3 +87,19 @@ def test_prototype_cases_are_short_and_coarse(family, name):
     assert sum(case.plan.cells_by_level.values()) < 250_000
     assert case.plan.exit_level == max(r.level for r in case.plan.regions)
     assert not case.checks().failures
+
+
+def test_dense_cases_get_384_ranks_on_two_nodes(family):
+    generation.generate(family, only=["Kn0p001_zD25", "Kn0p0001_zD100", "Kn0p01_zD25"], estimate=False)
+    cases = family / "Cases"
+    for name, ranks, nodes in [("Kn0p001_zD25", 384, 2), ("Kn0p0001_zD100", 384, 2), ("Kn0p01_zD25", 192, 1)]:
+        cfg = yaml.safe_load((cases / name / "case.yaml").read_text(encoding="utf-8"))
+        assert cfg["dsmc"]["n_subdomains"] == ranks
+        assert f"#PBS -l nodes={nodes}:ppn=192" in (cases / name / "runCase.sh").read_text()
+    assert "#PBS -l nodes=1:ppn=192" in (family / "baseCase" / "runCase.sh").read_text()
+
+
+def test_kn0p0001_mesh_gets_120h(family):
+    generation.generate(family, only=["Kn0p0001_zD50", "Kn0p001_zD50"], estimate=False)
+    assert "#PBS -l walltime=120:00:00" in (family / "Cases" / "Kn0p0001_zD50" / "runMesh.sh").read_text()
+    assert "#PBS -l walltime=48:00:00" in (family / "Cases" / "Kn0p001_zD50" / "runMesh.sh").read_text()

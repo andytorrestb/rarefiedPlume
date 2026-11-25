@@ -20,7 +20,7 @@ dsmc:
   initial_number_density_per_m3: 10000000000.0
   initial_temperature_K: 300.0
   n_equivalent_particles: null
-  n_subdomains: 192
+  n_subdomains: 384
   sampling_domain_transits: 3.0
   target_particles_per_exit_cell: 40.0
   transient_domain_transits: 6.0
@@ -262,6 +262,7 @@ meta:
   kn_case: Kn0p0001
   knudsen: 0.0001
   standoff_over_D: 100
+  mesh_walltime: '120:00:00'
 model: nozzle_exit_plume
 nozzle:
   exit_diameter_m: 0.2

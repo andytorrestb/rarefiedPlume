@@ -38,6 +38,8 @@ class PlannedCase:
     standoff_over_D: int
     standoff_m: float
     x_max_m: float
+    n_subdomains: int | None = None     # study.yaml per-Kn override (ranks)
+    mesh_walltime: str | None = None    # study.yaml per-Kn override (runMesh.sh)
 
 
 @dataclass
@@ -72,7 +74,9 @@ def plan_cases(study: dict, template: dict | None = None) -> list[PlannedCase]:
             out.append(PlannedCase(
                 name=f"{kn['name']}_zD{int(zd)}", kn_name=str(kn["name"]),
                 knudsen=float(kn["Kn"]), standoff_over_D=int(zd), standoff_m=standoff,
-                x_max_m=standoff + thickness + behind))
+                x_max_m=standoff + thickness + behind,
+                n_subdomains=int(kn["n_subdomains"]) if kn.get("n_subdomains") else None,
+                mesh_walltime=str(kn["mesh_walltime"]) if kn.get("mesh_walltime") else None))
     return out
 
 
@@ -121,6 +125,10 @@ def case_config(template: dict, planned: PlannedCase, sizing_cfg: dict,
         "case_name": planned.name, "kn_case": planned.kn_name,
         "knudsen": planned.knudsen, "standoff_over_D": planned.standoff_over_D,
         **(study_meta or {})})
+    if planned.n_subdomains:
+        cfg["dsmc"]["n_subdomains"] = planned.n_subdomains
+    if planned.mesh_walltime:
+        cfg["meta"]["mesh_walltime"] = planned.mesh_walltime
     x_limit, rho_limit = _limits(cfg)
     diameter = float(cfg["nozzle"]["exit_diameter_m"])
     table = _table(x_limit, rho_limit, 0.5 * diameter, float(cfg["exit"]["speed_ratio"]))
@@ -146,7 +154,31 @@ def write_case(family_root: Path, case_dir: Path, cfg: dict, study: dict) -> Pat
     shutil.copy2(base / "unigas.yaml", case_dir / "unigas.yaml")
     for name in SCRIPTS:
         shutil.copy2(base / name, case_dir / name)
+    _set_pbs_resources(case_dir, cfg)
     return case_dir
+
+
+PPN = 192                                    # cores per VEGA node
+TEMPLATE_NODES = f"#PBS -l nodes=1:ppn={PPN}"
+TEMPLATE_MESH_WALLTIME = "#PBS -l walltime=48:00:00"
+
+
+def _rewrite_line(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if old not in text:
+        raise GenerationError(f"{path}: expected the line {old!r} to override; the template drifted")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+
+
+def _set_pbs_resources(case_dir: Path, cfg: dict) -> None:
+    """Nodes for runCase.sh from dsmc.n_subdomains; runMesh.sh walltime from meta.mesh_walltime."""
+    ranks = int(cfg["dsmc"]["n_subdomains"])
+    nodes = math.ceil(ranks / PPN)
+    if nodes > 1:
+        _rewrite_line(case_dir / "runCase.sh", TEMPLATE_NODES, f"#PBS -l nodes={nodes}:ppn={PPN}")
+    walltime = cfg.get("meta", {}).get("mesh_walltime")
+    if walltime:
+        _rewrite_line(case_dir / "runMesh.sh", TEMPLATE_MESH_WALLTIME, f"#PBS -l walltime={walltime}")
 
 
 def _estimate(case_dir: str) -> dict:
