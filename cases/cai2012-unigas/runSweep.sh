@@ -3,7 +3,7 @@
 # Submit the cai2012-unigas Kn sweep AND the 21-case plate-unigas sweep
 # unattended, within VEGA's 4-queued-jobs-per-user limit. Runs on the LOGIN
 # node in the background; it only sleeps and calls showq/msub every POLL
-# seconds (default 30 min; negligible CPU). Start it from here:
+# seconds (default 5 min; negligible CPU). Start it from here:
 #
 #     cd cases/cai2012-unigas
 #     nohup setsid bash runSweep.sh > sweep/sweep.out 2>&1 < /dev/null &
@@ -49,7 +49,7 @@ cd "$(dirname "$0")" || exit 1
 FAMILY=$PWD
 PLATE=${PLATE:-$FAMILY/../plate-unigas}
 USER_NAME=$(id -un)
-POLL=${POLL:-1800}   # seconds between queue checks (30 min since 2026-11-25)
+POLL=${POLL:-300}   # seconds between queue checks (5 min since 2026-11-25)
 MAX_QUEUED=${MAX_QUEUED:-4}
 MAX_TRIES=${MAX_TRIES:-15}   # Kn0p0001 needs ~10 x 120 h runs (2026-11-24 estimate)
 GRACE=180   # seconds after msub before a job missing from showq counts as ended
