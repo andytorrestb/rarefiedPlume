@@ -9,7 +9,9 @@
 # serial snappyHexMesh, so a 192-core node holds many at once). Submit from here:
 #
 #     cd cases/plate-unigas
-#     msub -v MESH_CASES=Kn10_zD50,Kn10_zD100,... runMeshBatch.sh
+#     msub -v MESH_CASES=Kn10_zD50:Kn10_zD100:... runMeshBatch.sh
+#
+# Separate the cases with colons: msub -v splits its argument at commas.
 #
 # Per case: ./Allmesh > Cases/<case>/log.meshBatch 2>&1. A case that fails is
 # listed on stderr as 'FAILED: <case>' and the job exits non-zero at the end;
@@ -22,7 +24,7 @@ if [ -z "${PBS_O_WORKDIR:-}" ]; then
     printf 'FAILED: PBS_O_WORKDIR is not set. Submit with msub from cases/plate-unigas\n' >&2; exit 1
 fi
 cd "$PBS_O_WORKDIR"
-[ -n "${MESH_CASES:-}" ] || { printf 'FAILED: MESH_CASES is empty (msub -v MESH_CASES=a,b,...)\n' >&2; exit 1; }
+[ -n "${MESH_CASES:-}" ] || { printf 'FAILED: MESH_CASES is empty (msub -v MESH_CASES=a:b:...)\n' >&2; exit 1; }
 source ./hpc_env.sh
 PARALLEL=${MESH_PARALLEL:-16}
 
@@ -38,7 +40,7 @@ mesh_one() {
 export -f mesh_one
 
 printf '>>> Starting: mesh %s (%d at a time)\n' "$MESH_CASES" "$PARALLEL"
-tr ',' '\n' <<< "$MESH_CASES" | xargs -P "$PARALLEL" -I{} bash -c 'mesh_one {}'
+tr ':,' '\n\n' <<< "$MESH_CASES" | xargs -P "$PARALLEL" -I{} bash -c 'mesh_one {}'
 status=$?
 printf '<<< Completed: mesh batch (xargs exit %d)\n' "$status"
 exit "$status"
