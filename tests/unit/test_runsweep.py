@@ -1,4 +1,4 @@
-"""The shared sweep submitter (cases/cai2012-unigas/runSweep.next.sh) driving the
+"""The shared sweep submitter (cases/cai2012-unigas/runSweep.sh) driving the
 cai2012 cases and the 21 plate-unigas cases, against fake msub/showq/python.
 
 Plan: docs/superpowers/plans/2026-11-25-plate-unigas-sweep-submitter.md, Task 3.
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "cases" / "cai2012-unigas" / "runSweep.next.sh"
+SCRIPT = Path(os.environ.get("SWEEP_SCRIPT", ROOT / "cases" / "cai2012-unigas" / "runSweep.sh"))
 CAI = ["Kn0p1_np1x", "Kn1_np1x", "Kn10_np1x", "Kn100_np1x", "Kn0p01_np1x", "Kn0p001_np1x", "Kn0p0001_np1x"]
 PLATE = [f"{kn}_zD{zd}" for kn in ("Kn100", "Kn10", "Kn1", "Kn0p1", "Kn0p01", "Kn0p001", "Kn0p0001")
          for zd in (25, 50, 100)]
@@ -31,6 +31,7 @@ echo "Total jobs:  $n"
 FAKE_MSUB = """#!/bin/bash
 # fake msub: logs '<cwd basename> <args>', queues and prints a new id; refuses if msub.fail exists
 [ -f "$SWEEP_TEST/msub.fail" ] && { echo "ERROR: job limit" >&2; exit 1; }
+[ -f "$SWEEP_TEST/msub.garbage" ] && { echo "ERROR: rejected by policy"; exit 0; }
 n=$(cat "$SWEEP_TEST/next_id"); echo $((n + 1)) > "$SWEEP_TEST/next_id"
 echo "$(basename "$PWD") $*" >> "$SWEEP_TEST/msub.log"
 echo "$n" >> "$SWEEP_TEST/queue"
@@ -78,6 +79,9 @@ class Sweep:
 
     def msub_fails(self) -> None:
         (self.tmp / "msub.fail").touch()
+
+    def msub_garbage(self) -> None:
+        (self.tmp / "msub.garbage").touch()
 
     def showq_fails(self) -> None:
         (self.tmp / "showq.fail").touch()
@@ -250,3 +254,49 @@ def test_dry_run_writes_no_state_and_submits_nothing(sweep):
     assert "DRY msub" in sweep.stdout and "Kn100_zD25" in sweep.stdout
     assert sweep.msub_log() == []
     assert not (sweep.state_dir / "plate").exists()
+
+
+def test_cai_job_ended_takes_its_freed_slot_before_plate(sweep):
+    sweep.queue("83376", "1", "2")                       # 83366 (cai Kn0p001) ended, unfinished
+    assert sweep.run_pass()[0] == "Kn0p001_np1x -N ugf-Kn0p001 runCase.sh"
+    assert sweep.state("Kn0p001_np1x").split()[0::2] == ["running", "2"]
+
+
+def test_failed_run_is_failed_not_resubmitted(sweep):
+    (sweep.plate_case("Kn100_zD25") / "pr-Kn100_zD25.e90001").write_text("FAILED: exit=1\n")
+    sweep.set_state("plate/Kn100_zD25", "running 90001 1 0")
+    sweep.queue("83366", "83376")
+    assert not any("pr-Kn100_zD25" in line for line in sweep.run_pass())
+    assert sweep.state("plate/Kn100_zD25").split()[0] == "failed"
+
+
+def _all_before_done(sweep, case):
+    for c in PLATE[:PLATE.index(case)]:
+        sweep.set_state(f"plate/{c}", "done 1 1 0")
+
+
+def test_two_node_run_held_until_marker(sweep):
+    _all_before_done(sweep, "Kn0p001_zD25")
+    (sweep.plate_case("Kn0p001_zD25") / "runCase.sh").write_text("#PBS -l nodes=2:ppn=192\n")
+    sweep.set_state("plate/Kn0p001_zD25", "ready - 0 0")
+    sweep.queue("83366", "83376")
+    assert not any("pr-Kn0p001_zD25" in line for line in sweep.run_pass())
+    assert sweep.state("plate/Kn0p001_zD25").split()[0] == "ready"
+    sweep.dequeue_all_but("83366", "83376")               # the later cases' meshes took the slots
+    (sweep.state_dir / "plate" / "2node.ok").touch()
+    assert sweep.run_pass()[0] == "Kn0p001_zD25 -N pr-Kn0p001_zD25 runCase.sh"
+
+
+def test_malformed_state_does_not_stop_submitter(sweep):
+    sweep.set_state("plate/Kn100_zD25", "running 90001 2")   # hand-edited, no epoch
+    sweep.queue("83366", "83376")
+    new = sweep.run_pass()
+    assert "Kn100_zD50 -N pm-Kn100_zD50 runMesh.sh" in new
+    assert "sweep complete" not in (sweep.state_dir / "sweep.log").read_text()
+
+
+def test_non_numeric_msub_output_is_a_refusal(sweep):
+    sweep.queue("83366", "83376")
+    sweep.msub_garbage()
+    sweep.run_pass()
+    assert sweep.state("plate/Kn100_zD25").split()[0] == "pending"

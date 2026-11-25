@@ -36,6 +36,11 @@
 #                        state, ignore the pid file; one pass (implies ONESHOT)
 #   ONESHOT=1            one poll pass, then exit
 #   PRINT_PLATE_CASES=1  print the plate case order and exit
+#
+# Plate runs on more than one node (runCase.sh '#PBS -l nodes=2...') are held
+# until sweep/plate/2node.ok exists: create it once a 2-node mpirun is shown to
+# work (cases/plate-unigas/runTwoNodeProbe.sh). A run whose pr-<case>.e<id>
+# holds a FAILED line is marked failed at once, never resubmitted.
 #   SWEEP_ENV  (./hpc_env.sh)              file sourced for msub/showq/python
 #   PYTHON     (python)                    interpreter for the 'finished' checks
 #   PLATE      (<this dir>/../plate-unigas) the plate family root
@@ -95,16 +100,20 @@ refresh_queue() {
 }
 n_queued() { [ -z "$QUEUE" ] && echo 0 || wc -l <<< "$QUEUE"; }
 in_queue() { grep -qx "$1" <<< "$QUEUE"; }
+num() { [[ $1 =~ ^[0-9]+$ ]] && echo "$1" || echo 0; }   # a hand-edited state field -> a number
 ended() {    # jobid submitted_epoch
     [ "$1" = "-" ] && return 1
     in_queue "$1" && return 1
-    [ $(( $(date +%s) - $2 )) -ge $GRACE ]
+    [ $(( $(date +%s) - $(num "$2") )) -ge $GRACE ]
 }
 
 submit() {   # dir, msub args... ; prints the job id
     local dir=$1; shift
     if [ "$DRY_RUN" = 1 ]; then echo "DRY msub $dir $*" >&3; echo dry; return; fi
-    (cd "$dir" && msub "$@" 2>>"$STATE/msub.err") | tr -d '[:space:]'
+    local out
+    out=$(cd "$dir" && msub "$@" 2>>"$STATE/msub.err" | tr -d '[:space:]')
+    if [[ $out =~ ^[0-9]+$ ]]; then echo "$out"
+    else printf '%s  msub in %s printed no job id: %s\n' "$(date '+%F %T')" "$dir" "$out" >> "$STATE/msub.err"; fi
 }
 
 # ---- cai2012: 1. mesh (once) --------------------------------------------------
@@ -145,41 +154,48 @@ cai_pass() {   # uses and updates nq, remaining
     local c phase id tries t0 dir new
     for c in "${CASES[@]}"; do
         read -r phase id tries t0 < <(get "$c")
+        tries=$(num "$tries")
         dir=$FAMILY/Cases/$c
         case "$phase" in
-            pending|resume|needpost)
-                remaining=1
-                [ "$nq" -lt "$MAX_QUEUED" ] || continue
-                if [ "$phase" = needpost ]; then
-                    # shellcheck disable=SC2046
-                    new=$(submit "$dir" $(post_args "$c"))
-                    [ -n "$new" ] && { nq=$((nq + 1)); put "$c" post "$new" "$tries" "$(date +%s)"; log "$c: submitted runPost.sh as $new"; } \
-                                  || log "$c: msub runPost.sh failed (see msub.err); will retry"
-                else
-                    # shellcheck disable=SC2046
-                    new=$(submit "$dir" $(run_args "$c"))
-                    [ -n "$new" ] && { nq=$((nq + 1)); put "$c" running "$new" $((tries + 1)) "$(date +%s)"; log "$c: submitted runCase.sh as $new (try $((tries + 1)))"; } \
-                                  || log "$c: msub runCase.sh failed (see msub.err); will retry"
-                fi ;;
+            done|failed|postfailed) continue ;;
+        esac
+        remaining=1
+        # 1. a job that left the queue: decide what comes next
+        case "$phase" in
             running)
-                remaining=1
                 ended "$id" "$t0" || continue
                 if finished "$c"; then
-                    put "$c" needpost - "$tries" 0; log "$c: run $id finished"
+                    phase=needpost; put "$c" needpost - "$tries" 0; log "$c: run $id finished"
                 elif [ "$tries" -lt "$MAX_TRIES" ]; then
-                    put "$c" resume - "$tries" 0; log "$c: run $id ended unfinished (walltime?); will resubmit"
+                    phase=resume; put "$c" resume - "$tries" 0; log "$c: run $id ended unfinished (walltime?); will resubmit"
                 else
                     put "$c" failed "$id" "$tries" "$t0"; log "$c: FAILED after $tries run(s); see $dir/error.log and ugf-*.e$id"
+                    continue
                 fi ;;
             post)
-                remaining=1
                 ended "$id" "$t0" || continue
                 if grep -qs '^FAILED' "$dir"/*.e"$id"; then
                     put "$c" postfailed "$id" "$tries" "$t0"; log "$c: runPost $id FAILED; see $dir/error_post.log"
                 else
                     put "$c" done "$id" "$tries" "$t0"; log "$c: done; results in $dir/results"
-                fi ;;
+                fi
+                continue ;;
         esac
+        # 2. pending, resume or needpost: submit in this same pass, ahead of the plate cases
+        [ "$nq" -lt "$MAX_QUEUED" ] || continue
+        case "$phase" in
+            needpost)
+                # shellcheck disable=SC2046
+                new=$(submit "$dir" $(post_args "$c"))
+                [ -n "$new" ] && { put "$c" post "$new" "$tries" "$(date +%s)"; log "$c: submitted runPost.sh as $new"; } ;;
+            pending|resume)
+                # shellcheck disable=SC2046
+                new=$(submit "$dir" $(run_args "$c"))
+                [ -n "$new" ] && { put "$c" running "$new" $((tries + 1)) "$(date +%s)"; log "$c: submitted runCase.sh as $new (try $((tries + 1)))"; } ;;
+            *)
+                log "$c: unknown phase '$phase'; left alone"; continue ;;
+        esac
+        if [ -n "$new" ]; then nq=$((nq + 1)); else log "$c: msub failed in phase $phase (see msub.err); will retry"; fi
     done
 }
 
@@ -193,6 +209,7 @@ plate_meshed() {   # dir case jobid
 plate_step() {   # case: advance an ended job, then submit the next job if a slot is free
     local c=$1 key=plate/$1 dir=$PLATE/Cases/$1 phase id tries t0 new
     read -r phase id tries t0 < <(get "$key")
+    tries=$(num "$tries")
     case "$phase" in
         done|meshfailed|failed|postfailed) return ;;
     esac
@@ -209,7 +226,10 @@ plate_step() {   # case: advance an ended job, then submit the next job if a slo
             fi ;;
         running)
             ended "$id" "$t0" || return
-            if plate_finished "$dir"; then
+            if grep -qs '^FAILED' "$dir/pr-$c.e$id"; then   # a refusal or crash, not walltime: never retried
+                put "$key" failed "$id" "$tries" "$t0"; log "$key: run $id FAILED; see $dir/error.log and pr-$c.e$id"
+                return
+            elif plate_finished "$dir"; then
                 phase=needpost; put "$key" needpost - "$tries" 0; log "$key: run $id finished"
             elif [ "$tries" -lt "$MAX_TRIES" ]; then
                 phase=resume; put "$key" resume - "$tries" 0; log "$key: run $id ended unfinished (walltime?); will resubmit"
@@ -228,6 +248,15 @@ plate_step() {   # case: advance an ended job, then submit the next job if a slo
     esac
     # phase is now pending, ready, resume or needpost: one job to submit
     [ "$nq" -lt "$MAX_QUEUED" ] || return
+    # multi-node runs wait until the 2-node launch is known to work (sweep/plate/2node.ok)
+    if [[ $phase =~ ^(ready|resume)$ ]] && grep -qE '^#PBS -l nodes=([2-9]|[1-9][0-9])' "$dir/runCase.sh" \
+            && [ ! -f "$STATE/plate/2node.ok" ]; then
+        if [ ! -f "$STATE/plate/$c.held" ]; then
+            log "$key: multi-node run held until $STATE/plate/2node.ok exists"
+            [ "$DRY_RUN" = 1 ] || touch "$STATE/plate/$c.held"
+        fi
+        return
+    fi
     case "$phase" in
         pending)
             new=$(submit "$dir" -N "pm-$c" runMesh.sh)
