@@ -21,3 +21,12 @@ export PRTE_MCA_plm_ssh_args="-o StrictHostKeyChecking=accept-new"
 # (12 mm, 0.24 % of the 5 m stand-off) instead of nozzleplume's 5 %.
 # User-approved 2026-11-26.
 export NOZZLEPLUME_POSITION_TOLERANCE=0.15
+
+# Multi-node runs, part 2: processes that prterun starts on the second node
+# over ssh do not inherit the OpenFOAM environment (probe 84374: cn41 had no
+# OpenFOAM PATH, 2 of 11 LD_LIBRARY_PATH entries, WM_PROJECT_DIR unset, and
+# uniGasFoam failed to start; with these variables forwarded all 384 ranks
+# ran). Forward PATH, LD_LIBRARY_PATH and every WM_*/FOAM_*/MPI_* variable;
+# harmless on one node. Built last, after the OpenFOAM environment is loaded.
+OMPI_MCA_mca_base_env_list="PATH;LD_LIBRARY_PATH;$(env | sed -n 's/^\(WM_[A-Za-z0-9_]*\|FOAM_[A-Za-z0-9_]*\|MPI_[A-Za-z0-9_]*\)=.*/\1/p' | sort -u | paste -sd';')"
+export OMPI_MCA_mca_base_env_list
