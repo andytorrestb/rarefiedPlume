@@ -208,3 +208,89 @@ def totals_table(cases: list[PlateCase]) -> pd.DataFrame:
                              "region": region, "quantity": q,
                              **region_stats(table, q, weights)})
     return pd.DataFrame(rows)
+
+
+# --------------------------------------------------------------------------- #
+# the full plate: explicit mirroring, integrated loads
+# --------------------------------------------------------------------------- #
+
+SCOPES = ("whole", "upstream")
+_IMAGES = ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0))
+
+
+def mirror(points: np.ndarray, forces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The quarter's faces in their four images across the y = 0 and z = 0
+    symmetry planes: (x, sy*y, sz*z) carrying (Fx, sy*Fy, sz*Fz)."""
+    points, forces = np.atleast_2d(points).astype(float), np.atleast_2d(forces).astype(float)
+    out_p, out_f = [], []
+    for sy, sz in _IMAGES:
+        flip = np.array([1.0, sy, sz])
+        out_p.append(points * flip)
+        out_f.append(forces * flip)
+    return np.vstack(out_p), np.vstack(out_f)
+
+
+def sim_forces(case: PlateCase, scope: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The quarter's simulated faces: centres (n, 3), forces fD*A (n, 3) [N] and
+    heat q*A (n,) [W]; ``whole`` = every plate face, ``upstream`` = side +1."""
+    if scope not in SCOPES:
+        raise ValueError(f"scope must be one of {SCOPES}")
+    d = case.loads if scope == "whole" else case.loads[case.loads["side"] == 1]
+    a = d["area_m2"].to_numpy(float)
+    points = d[["x_m", "y_m", "z_m"]].to_numpy(float)
+    forces = d[["fD_x_pa", "fD_y_pa", "fD_z_pa"]].to_numpy(float) * a[:, None]
+    return points, forces, d["heat_flux_w_per_m2"].to_numpy(float) * a
+
+
+def cai_forces(case: PlateCase) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Cai's loads on the quarter's upstream faces (at x = H): pressure along +x
+    and shear along the outward radial direction -- exact for Cai's
+    axisymmetric plume on a plate normal to it."""
+    f = case.faces
+    y, z, a = (f[c].to_numpy(float) for c in ("y_m", "z_m", "area_m2"))
+    r = np.hypot(y, z)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ey, ez = np.where(r > 0, y / r, 0.0), np.where(r > 0, z / r, 0.0)
+    tau = f["tau_cai_pa"].to_numpy(float) * a
+    points = np.column_stack([np.full(y.size, case.standoff_m), y, z])
+    forces = np.column_stack([f["p_cai_pa"].to_numpy(float) * a, tau * ey, tau * ez])
+    return points, forces, f["q_cai_w_per_m2"].to_numpy(float) * a
+
+
+def _shear_integral(case: PlateCase, scope: str | None) -> float:
+    if scope is None:
+        return float((case.faces["tau_cai_pa"] * case.faces["area_m2"]).sum()) * len(_IMAGES)
+    d = case.loads if scope == "whole" else case.loads[case.loads["side"] == 1]
+    return float((d["shear_pa"] * d["area_m2"]).sum()) * len(_IMAGES)
+
+
+def _ratio(a: float, b: float) -> float:
+    return float(a / b) if b else float("nan")
+
+
+def integrated_table(cases: list[PlateCase]) -> pd.DataFrame:
+    """Full-plate (mirrored) Fx [N], heat load Q [W] and the shear integral
+    int |tau| dA [N], simulation (whole plate and upstream face) vs Cai."""
+    rows = []
+    for case in cases:
+        cp, cf, ch = cai_forces(case)
+        cai = {"Fx_N": float(mirror(cp, cf)[1][:, 0].sum()), "Q_W": float(ch.sum()) * len(_IMAGES),
+               "tau_int_N": _shear_integral(case, None)}
+        for scope in SCOPES:
+            sp, sf, sh = sim_forces(case, scope)
+            sim = {"Fx_N": float(mirror(sp, sf)[1][:, 0].sum()),
+                   "Q_W": float(sh.sum()) * len(_IMAGES), "tau_int_N": _shear_integral(case, scope)}
+            for q in sim:
+                rows.append({"case": case.name, "kn": case.kn, "zd": case.zd, "leg": case.leg,
+                             "quantity": q, "scope": scope, "sim": sim[q], "cai": cai[q],
+                             "ratio": _ratio(sim[q], cai[q])})
+    return pd.DataFrame(rows)
+
+
+def summary_check(case: PlateCase) -> float:
+    """Largest relative difference between this family's whole-plate Fx and Q and
+    the case's own ``plate_summary.yaml`` (the same estimators: should be ~0)."""
+    sp, sf, sh = sim_forces(case, "whole")
+    ours = (float(mirror(sp, sf)[1][:, 0].sum()), float(sh.sum()) * len(_IMAGES))
+    theirs = (float(case.summary["force_on_plate_n"][0]), float(case.summary["heat_load_w"]))
+    return max(abs(a - b) / abs(b) if b else abs(a) for a, b in zip(ours, theirs))
