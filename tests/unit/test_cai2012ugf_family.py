@@ -134,3 +134,41 @@ def test_incomplete_case_is_skipped_with_reason(tmp_path):
     cases, skipped = family.discover_cases(tmp_path)
     assert [c.name for c in cases] == ["Kn1_np1x"]
     assert "comparison.yaml" in skipped["Kn0p001_np1x"]
+
+
+# --------------------------------------------------------------------------- #
+# Task 2: line profiles
+# --------------------------------------------------------------------------- #
+
+def test_ray_pools_both_half_planes_and_bins_along_R(tmp_path):
+    plane = uniform_plane()
+    case = load_one(tmp_path, plane=plane)
+    prof = family.line_profile(case, "theta20")
+    sel = plane_cells_in_wedge(plane, 20.0, 1.25)
+    assert prof["n_cells"].sum() == len(sel)
+    assert (sel["z_over_D"] > 0).any() and (sel["z_over_D"] < 0).any()
+    assert np.all(np.diff(prof["s"]) > 0) and prof["s"].max() <= np.hypot(10, 5)
+    assert np.allclose(prof["n_sim"] / prof["n_cai"], RATIO)
+    assert np.allclose(prof["u_sim"] / prof["u_cai"], RATIO)
+
+
+def test_centreline_uses_bin_matched_cai_columns(tmp_path):
+    case = load_one(tmp_path)
+    prof = family.line_profile(case, "centreline")
+    assert np.allclose(prof["u_cai"], case.centreline["U_sqrt_beta0_analytical"])
+    assert np.allclose(prof["s"], case.centreline["x_over_D"])
+
+
+def test_empty_ray_gives_empty_profile_not_error(tmp_path):
+    case = load_one(tmp_path, plane=uniform_plane(z_max=0.05))
+    prof = family.line_profile(case, "theta80")
+    assert len(prof) == 0 and set(prof.columns) >= {"s", "n_sim", "n_cai", "n_valid"}
+
+
+def test_plane_validity_excludes_lip_unoccupied_and_density_floor(tmp_path):
+    plane = uniform_plane()
+    plane.loc[0, "nozzle_lip_zone"] = 1
+    plane.loc[1, "occupied"] = 0
+    plane.loc[2, "n_over_n0_analytical"] = 5e-4
+    v = family.plane_valid(load_one(tmp_path, plane=plane).plane)
+    assert not v[0] and not v[1] and not v[2] and v[3:].all()
