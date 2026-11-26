@@ -152,3 +152,117 @@ def line_profile(case: FamilyCase, line: str, *, half_width_deg: float = WEDGE_H
     if theta is None:
         return _centreline_profile(case)
     return _ray_profile(case, theta, half_width_deg, bin_D)
+
+
+# --------------------------------------------------------------------------- #
+# errors, totals and the tables behind every figure
+# --------------------------------------------------------------------------- #
+
+STAT_KEYS = ("n_valid", "rms_rel", "mean_rel", "max_rel", "rms_abs", "mean_abs", "max_abs")
+
+
+def _weighted(values: np.ndarray, weights: np.ndarray) -> tuple[float, float, float]:
+    """RMS, mean and max of non-negative ``values`` with ``weights``."""
+    total = float(weights.sum())
+    return (float(np.sqrt((weights * values ** 2).sum() / total)),
+            float((weights * values).sum() / total), float(values.max()))
+
+
+def error_stats(sim, cai, *, valid, scale: float, weights=None) -> dict[str, float]:
+    """RMS, mean and max of |sim - Cai| / |Cai| (``*_rel``) and of
+    |sim - Cai| / scale (``*_abs``) over the valid, finite points -- fractions.
+
+    Relative errors also need Cai != 0. Unweighted (``weights=None``) the
+    numbers equal ``plumetools.cai2012ext.comparison.masked_metrics``. NaN (and
+    ``n_valid`` 0) when nothing is valid.
+    """
+    sim = np.asarray(sim, dtype=float).ravel()
+    cai = np.asarray(cai, dtype=float).ravel()
+    valid = np.asarray(valid, dtype=bool).ravel()
+    w = np.ones_like(sim) if weights is None else np.asarray(weights, dtype=float).ravel()
+    use = valid & np.isfinite(sim) & np.isfinite(cai) & np.isfinite(w) & (w > 0)
+    out = {k: float("nan") for k in STAT_KEYS}
+    out["n_valid"] = int(np.count_nonzero(use))
+    if not use.any():
+        return out
+    diff = np.abs(sim - cai)
+    out["rms_abs"], out["mean_abs"], out["max_abs"] = _weighted(diff[use] / float(scale), w[use])
+    rel = use & (cai != 0.0)
+    if rel.any():
+        out["rms_rel"], out["mean_rel"], out["max_rel"] = _weighted(
+            diff[rel] / np.abs(cai[rel]), w[rel])
+    return out
+
+
+def _cell_widths(centres: np.ndarray) -> np.ndarray:
+    """Width per distinct centre coordinate: edges at the midpoints, the end
+    cells mirroring their inner half-spacing."""
+    c = np.sort(np.unique(centres))
+    if c.size == 1:
+        return np.ones(1)
+    mid = 0.5 * (c[1:] + c[:-1])
+    edges = np.concatenate([[c[0] - (mid[0] - c[0])], mid, [c[-1] + (c[-1] - mid[-1])]])
+    return np.diff(edges)
+
+
+def plane_cell_areas(plane: pd.DataFrame) -> np.ndarray:
+    """Area (in D^2) of each centre-plane cell from the neighbour spacing of the
+    sorted distinct x and z centre coordinates (the plane grid is rectilinear)."""
+    out = np.empty(len(plane))
+    for axis, col in (("x", "x_over_D"), ("z", "z_over_D")):
+        values = plane[col].to_numpy(float)
+        uniq = np.sort(np.unique(values))
+        width = _cell_widths(values)[np.searchsorted(uniq, values)]
+        out = width if axis == "x" else out * width
+    return out
+
+
+def _signed_rel(sim: np.ndarray, cai: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rel = (sim - cai) / cai
+    return np.where(valid & (cai != 0.0), rel, np.nan)
+
+
+def _scale(case: FamilyCase, q: str) -> float:
+    return case.speed_ratio if q == "u" else 1.0
+
+
+def family_tables(cases: list[FamilyCase]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """The three tables every figure is drawn from.
+
+    ``lines``: case, kn, line, s, quantity, sim, cai, rel (signed), abs, valid.
+    ``totals``: case, kn, region (line or "plane"), quantity, weighting
+    ("bin" on lines; "area" and "cell" on the plane), n_valid and the
+    RMS/mean/max relative and absolute errors.
+    ``plane``: case, kn, x, z, quantity, rel (signed), valid -- the field map.
+    """
+    line_rows, total_rows, plane_rows = [], [], []
+    for case in cases:
+        tag = {"case": case.name, "kn": case.kn}
+        for line in LINES:
+            prof = line_profile(case, line)
+            for q in QUANTITIES:
+                sim = prof[f"{q}_sim"].to_numpy(float)
+                cai = prof[f"{q}_cai"].to_numpy(float)
+                valid = prof[f"{q}_valid"].to_numpy(bool)
+                line_rows.append(pd.DataFrame({
+                    **tag, "line": line, "s": prof["s"].to_numpy(float), "quantity": q,
+                    "sim": sim, "cai": cai, "rel": _signed_rel(sim, cai, valid),
+                    "abs": np.abs(sim - cai) / _scale(case, q), "valid": valid}))
+                total_rows.append({**tag, "region": line, "quantity": q, "weighting": "bin",
+                                   **error_stats(sim, cai, valid=valid, scale=_scale(case, q))})
+        p = case.plane
+        valid = plane_valid(p)
+        areas = plane_cell_areas(p)
+        for q, col in PLANE_COLUMNS.items():
+            sim, cai = p[col].to_numpy(float), p[f"{col}_analytical"].to_numpy(float)
+            for weighting, w in (("area", areas), ("cell", None)):
+                total_rows.append({**tag, "region": "plane", "quantity": q, "weighting": weighting,
+                                   **error_stats(sim, cai, valid=valid, scale=_scale(case, q),
+                                                 weights=w)})
+            plane_rows.append(pd.DataFrame({
+                **tag, "x": p["x_over_D"].to_numpy(float), "z": p["z_over_D"].to_numpy(float),
+                "quantity": q, "rel": _signed_rel(sim, cai, valid), "valid": valid}))
+    lines = pd.concat(line_rows, ignore_index=True) if line_rows else pd.DataFrame()
+    planes = pd.concat(plane_rows, ignore_index=True) if plane_rows else pd.DataFrame()
+    return lines, pd.DataFrame(total_rows), planes

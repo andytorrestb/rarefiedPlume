@@ -59,7 +59,7 @@ def plane_extent_area(plane: pd.DataFrame) -> float:
     z = np.sort(plane["z_over_D"].unique())
     x_hi = x[-1] + 0.5 * (x[-1] - x[-2])
     z_hi = z[-1] + 0.5 * (z[-1] - z[-2])
-    x_lo = max(0.0, x[0] - 0.5 * (x[1] - x[0]))
+    x_lo = x[0] - 0.5 * (x[1] - x[0])          # the end cell mirrors its inner half-spacing
     return (x_hi - x_lo) * 2.0 * z_hi
 
 
@@ -172,3 +172,73 @@ def test_plane_validity_excludes_lip_unoccupied_and_density_floor(tmp_path):
     plane.loc[2, "n_over_n0_analytical"] = 5e-4
     v = family.plane_valid(load_one(tmp_path, plane=plane).plane)
     assert not v[0] and not v[1] and not v[2] and v[3:].all()
+
+
+# --------------------------------------------------------------------------- #
+# Task 3: errors, totals, tables
+# --------------------------------------------------------------------------- #
+
+def test_error_stats_unweighted_matches_masked_metrics():
+    rng = np.random.default_rng(1)
+    cai = rng.uniform(0.1, 1, 50)
+    sim = cai * rng.uniform(0.8, 1.2, 50)
+    valid = rng.uniform(size=50) > 0.2
+    ours = family.error_stats(sim, cai, valid=valid, scale=2.0)
+    ref = comparison.masked_metrics(sim, cai, name="q", valid=valid, scale=2.0)
+    assert ours["n_valid"] == ref["q_n_valid"]
+    for k in ("rms", "mean", "max"):
+        assert ours[f"{k}_rel"] == pytest.approx(ref[f"q_{k}_rel_error"])
+        assert ours[f"{k}_abs"] == pytest.approx(ref[f"q_{k}_abs_error"])
+
+
+def test_error_stats_weights_shift_the_mean():
+    sim, cai = np.array([1.1, 2.0]), np.array([1.0, 1.0])
+    s = family.error_stats(sim, cai, valid=np.array([True, True]), scale=1.0,
+                           weights=np.array([3.0, 1.0]))
+    assert s["mean_rel"] == pytest.approx((3 * 0.1 + 1 * 1.0) / 4)
+    assert s["max_rel"] == pytest.approx(1.0)
+
+
+def test_zero_cai_excluded_from_relative_only():
+    s = family.error_stats(np.array([1.0, 0.5]), np.array([1.0, 0.0]),
+                           valid=np.array([True, True]), scale=1.0)
+    assert s["max_rel"] == 0.0 and s["max_abs"] == pytest.approx(0.5)
+
+
+def test_nothing_valid_gives_nan_not_error():
+    s = family.error_stats(np.ones(3), np.ones(3), valid=np.zeros(3, bool), scale=1.0)
+    assert s["n_valid"] == 0 and np.isnan(s["rms_rel"]) and np.isnan(s["max_abs"])
+
+
+def test_area_weighting_on_graded_grid():
+    plane = graded_plane()
+    a = family.plane_cell_areas(plane)
+    assert a.shape == (len(plane),) and np.all(a > 0)
+    assert a.sum() == pytest.approx(plane_extent_area(plane), rel=1e-6)
+    near = plane["x_over_D"].idxmin()
+    assert a[near] < a.max() / 10
+
+
+def test_family_tables_have_every_region_quantity_and_signed_error(tmp_path):
+    cases = [load_one(tmp_path, name="Kn1_np1x", kn=1.0)]
+    lines, totals, plane = family.family_tables(cases)
+    assert set(totals["region"]) == set(family.LINES) | {"plane"}
+    assert set(totals.query("region == 'plane'")["weighting"]) == {"area", "cell"}
+    assert set(totals["quantity"]) == set(family.QUANTITIES)
+    assert np.allclose(lines.query("valid")["rel"], RATIO - 1)
+    assert np.allclose(totals["rms_rel"], RATIO - 1)
+    assert set(plane.columns) >= {"case", "kn", "x", "z", "quantity", "rel", "valid"}
+
+
+def test_family_tables_u_absolute_error_uses_speed_ratio(tmp_path):
+    lines, totals, _ = family.family_tables([load_one(tmp_path)])
+    row = totals.query("region == 'centreline' and quantity == 'u'").iloc[0]
+    cl = line()
+    expected = np.max(np.abs(cl["U_sqrt_beta0"] - cl["U_sqrt_beta0_analytical"])) / 2.0
+    assert row["max_abs"] == pytest.approx(expected)
+
+
+def test_empty_ray_gives_nan_totals(tmp_path):
+    _, totals, _ = family.family_tables([load_one(tmp_path, plane=uniform_plane(z_max=0.05))])
+    row = totals.query("region == 'theta80' and quantity == 'n'").iloc[0]
+    assert row["n_valid"] == 0 and np.isnan(row["rms_rel"])
