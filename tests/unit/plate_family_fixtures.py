@@ -66,3 +66,20 @@ def write_case(root: Path, name: str, *, kn: float, zd: float, leg: str = "sampl
         "plate": {"standoff_m": float(h), "size_y_m": 2 * n * cell, "size_z_m": 2 * n * cell,
                   "temperature_K": 300.0, "thickness_m": THICKNESS_M}}))
     return case
+
+
+def build_tables(root: Path, specs) -> tuple:
+    """Synthetic cases for ``(kn, zd)`` pairs, discovered and tabled in
+    ``familyplots.draw_all`` order: lines, faces, totals, integrated, moments."""
+    from plumetools.plateugf import family
+    cases_dir = Path(root) / "C"
+    for kn, zd in specs:
+        write_case(cases_dir, f"Kn{kn:g}_zD{zd:g}".replace(".", "p"), kn=kn, zd=zd,
+                   leg="startup" if kn < 0.5 else "sampling")
+    cases, _ = family.discover_cases(cases_dir)
+    lines = pd.concat([family.line_table(c, ln) for c in cases for ln in family.LINES],
+                      ignore_index=True)
+    faces = pd.concat([family.face_table(c) for c in cases], ignore_index=True)
+    pivots = family.load_pivots(Path(root) / "pivots.yaml")
+    return (lines, faces, family.totals_table(cases), family.integrated_table(cases),
+            family.moment_table(cases, pivots))
