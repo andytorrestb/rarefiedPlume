@@ -14,3 +14,10 @@ unset hpc_env_here
 # probe job 84130). Accept a compute node's key the first time it is seen
 # (user-approved 2026-11-25); keys that later change are still refused.
 export PRTE_MCA_plm_ssh_args="-o StrictHostKeyChecking=accept-new"
+
+# Mesh verification: snapped plate faces land up to ~7.5 mm off on the 0.08 m
+# plate cells when the plume cells around the plate are much finer (Kn0p0001,
+# job 84343: upstream face at 4.99249 m for 5 m). Allow 15 % of a plate cell
+# (12 mm, 0.24 % of the 5 m stand-off) instead of nozzleplume's 5 %.
+# User-approved 2026-11-26.
+export NOZZLEPLUME_POSITION_TOLERANCE=0.15

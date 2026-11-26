@@ -28,6 +28,7 @@ Checks
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -48,7 +49,27 @@ from plumetools.nozzleplume import checks
 AREA_TOLERANCE = 0.005
 
 #: Tolerance on a measured plate coordinate, as a fraction of the plate cell.
+#: A family may set its own through the environment, see
+#: :func:`position_tolerance` (plate-unigas: its hpc_env.sh).
 POSITION_TOLERANCE = 0.05
+POSITION_TOLERANCE_ENV = "NOZZLEPLUME_POSITION_TOLERANCE"
+
+
+def position_tolerance() -> float:
+    """The plate-position tolerance, as a fraction of the plate cell:
+    ``$NOZZLEPLUME_POSITION_TOLERANCE`` when set (0 < value < 1), else
+    :data:`POSITION_TOLERANCE`."""
+    raw = os.environ.get(POSITION_TOLERANCE_ENV)
+    if raw is None or raw == "":
+        return POSITION_TOLERANCE
+    try:
+        value = float(raw)
+    except ValueError:
+        value = float("nan")
+    if not 0.0 < value < 1.0:
+        raise ValueError(f"{POSITION_TOLERANCE_ENV}={raw!r}: want a fraction of the plate "
+                         f"cell between 0 and 1")
+    return value
 
 
 class MeshVerificationError(AssertionError):
@@ -171,7 +192,7 @@ def _verify_plate(patch, geom, plan, check, report) -> None:
     x0, x1, y0, y1, z0, z1 = geom.modelled_plate_bounds
     lo = patch.vertices.min(axis=0)
     hi = patch.vertices.max(axis=0)
-    tolerance = POSITION_TOLERANCE * plan.plate_cell_size_m
+    tolerance = position_tolerance() * plan.plate_cell_size_m
 
     for label, measured, wanted in (
             ("upstream face x", lo[0], x0), ("lee face x", hi[0], x1),
