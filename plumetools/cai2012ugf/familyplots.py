@@ -1,0 +1,211 @@
+"""Figures of the cai2012-unigas family comparison with Cai's solution.
+
+Drawn from the tables of :func:`plumetools.cai2012ugf.family.family_tables`;
+labels are symbols only (meanings in the run's ``metadata.yaml``). Every
+figure is written as PNG (300 dpi) and PDF:
+
+    profiles_<line>   simulation (solid) and Cai (dashed) vs distance, per Kn_e
+    error_<line>      signed relative error vs distance, per Kn_e
+    total_<q>         RMS relative error vs Kn_e, one curve per line + plane
+    field_error       signed relative error on the meridional plane
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from matplotlib.colors import TwoSlopeNorm  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
+
+from plumetools.cai2012ugf.family import LINES, QUANTITIES  # noqa: E402
+
+STYLE = {
+    "font.family": "serif", "mathtext.fontset": "cm", "font.size": 9,
+    "axes.linewidth": 0.6, "lines.linewidth": 1.0, "lines.markersize": 4,
+    "xtick.direction": "in", "ytick.direction": "in", "xtick.top": True,
+    "ytick.right": True, "xtick.major.width": 0.6, "ytick.major.width": 0.6,
+    "legend.frameon": False, "legend.fontsize": 8, "savefig.bbox": "tight",
+}
+VALUE_LABEL = {"n": r"$n/n_0$", "u": r"$u\sqrt{\beta_0}$", "T": r"$T/T_0$", "p": r"$p/p_0$"}
+ERROR_LABEL = {q: rf"$\varepsilon_{q}$" for q in QUANTITIES}
+RMS_LABEL = {q: rf"$\langle \varepsilon_{q}^2 \rangle^{{1/2}}$" for q in QUANTITIES}
+KN_LABEL = r"$\mathrm{Kn}_e$"
+LOG_KN_RANGE = (-4.0, 2.0)          # fixed: a Kn_e keeps its colour as cases are added
+CMAP_KN = matplotlib.colormaps["viridis"]
+CMAP_ERROR = matplotlib.colormaps["RdBu_r"]
+REGION_STYLE = {                    # region -> (label, marker, colour)
+    "centreline": ("centreline", "o", "k"),
+    "theta05": (r"$5^\circ$", "s", "C0"), "theta10": (r"$10^\circ$", "^", "C1"),
+    "theta20": (r"$20^\circ$", "v", "C2"), "theta40": (r"$40^\circ$", "D", "C3"),
+    "theta80": (r"$80^\circ$", "P", "C4"), "plane": ("plane", "*", "C7"),
+}
+
+
+def kn_colour(kn: float) -> tuple:
+    """The Kn_e colour, identical in every figure (viridis over log10 Kn_e in
+    [-4, 2], clipped)."""
+    lo, hi = LOG_KN_RANGE
+    return tuple(CMAP_KN(min(1.0, max(0.0, (math.log10(kn) - lo) / (hi - lo)))))
+
+
+def kn_text(kn: float) -> str:
+    exponent = math.log10(kn)
+    if abs(exponent - round(exponent)) < 1e-9:
+        return rf"$10^{{{int(round(exponent))}}}$"
+    return rf"${kn:g}$"
+
+
+def line_tag(line: str) -> str:
+    theta = LINES[line]
+    return "centreline" if theta is None else rf"$\theta = {theta:g}^\circ$"
+
+
+def _distance_label(line: str) -> str:
+    return r"$x/D$" if LINES[line] is None else r"$R/D$"
+
+
+def _save(fig, out_dir: Path, stem: str) -> list[Path]:
+    paths = [out_dir / f"{stem}.png", out_dir / f"{stem}.pdf"]
+    fig.savefig(paths[0], dpi=300)
+    fig.savefig(paths[1])
+    plt.close(fig)
+    return paths
+
+
+def _kns(table: pd.DataFrame) -> list[float]:
+    return sorted(table["kn"].unique(), reverse=True) if len(table) else []
+
+
+def _kn_legend(ax, kns, extra=()):
+    handles = [Line2D([], [], color=kn_colour(k), label=kn_text(k)) for k in kns]
+    ax.legend(handles=[*handles, *extra], title=KN_LABEL, loc="best")
+
+
+def _grid_axes():
+    return plt.subplots(2, 2, figsize=(6.5, 5.0), constrained_layout=True)
+
+
+def _profiles(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
+    data = lines[lines["line"] == line]
+    fig, axes = _grid_axes()
+    for ax, q in zip(axes.flat, QUANTITIES):
+        for kn in _kns(data):
+            d = data[(data["kn"] == kn) & (data["quantity"] == q) & data["valid"]]
+            ax.plot(d["s"], d["sim"], "-", color=kn_colour(kn))
+            ax.plot(d["s"], d["cai"], "--", color=kn_colour(kn))
+        if q == "n" and (data.query("quantity == 'n' and valid")[["sim", "cai"]] > 0).any().any():
+            ax.set_yscale("log")
+        ax.set_xlabel(_distance_label(line))
+        ax.set_ylabel(VALUE_LABEL[q])
+    axes.flat[0].text(0.97, 0.95, line_tag(line), transform=axes.flat[0].transAxes,
+                      ha="right", va="top")
+    styles = (Line2D([], [], color="k", ls="-", label="USP–DSMC"),
+              Line2D([], [], color="k", ls="--", label="Cai"))
+    _kn_legend(axes.flat[1], _kns(data), styles)
+    return _save(fig, out_dir, f"profiles_{line}")
+
+
+def _errors(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
+    data = lines[lines["line"] == line]
+    fig, axes = _grid_axes()
+    for ax, q in zip(axes.flat, QUANTITIES):
+        sub = data[(data["quantity"] == q) & data["valid"]]
+        for kn in _kns(data):
+            d = sub[sub["kn"] == kn]
+            ax.plot(d["s"], d["rel"], "-", color=kn_colour(kn))
+        ax.axhline(0.0, color="0.5", lw=0.5)
+        finite = np.abs(sub["rel"].to_numpy(float))
+        finite = finite[np.isfinite(finite)]
+        if finite.size:                    # outliers at the density floor would flatten the rest
+            limit = max(0.01, 1.05 * float(np.percentile(finite, 99)))
+            ax.set_ylim(-limit, limit)
+        ax.set_xlabel(_distance_label(line))
+        ax.set_ylabel(ERROR_LABEL[q])
+    axes.flat[0].text(0.97, 0.95, line_tag(line), transform=axes.flat[0].transAxes,
+                      ha="right", va="top")
+    _kn_legend(axes.flat[1], _kns(data))
+    return _save(fig, out_dir, f"error_{line}")
+
+
+def _total(totals: pd.DataFrame, q: str, out_dir: Path) -> list[Path]:
+    fig, ax = plt.subplots(figsize=(3.4, 2.8), constrained_layout=True)
+    data = totals[totals["quantity"] == q]
+    data = data[(data["region"] != "plane") | (data["weighting"] == "area")]
+    positive = False
+    for region, (label, marker, colour) in REGION_STYLE.items():
+        d = data[data["region"] == region].sort_values("kn")
+        d = d[np.isfinite(d["rms_rel"]) & (d["rms_rel"] > 0)]
+        if len(d):
+            positive = True
+            ax.plot(d["kn"], d["rms_rel"], marker=marker, color=colour, label=label,
+                    ls="-" if region != "plane" else ":")
+    ax.set_xscale("log")
+    if positive:
+        ax.set_yscale("log")
+    ax.set_xlabel(KN_LABEL)
+    ax.set_ylabel(RMS_LABEL[q])
+    ax.legend(ncol=2, loc="best")
+    return _save(fig, out_dir, f"total_{q}")
+
+
+def _edges(centres: np.ndarray) -> np.ndarray:
+    c = np.sort(np.unique(centres))
+    if c.size == 1:
+        return np.array([c[0] - 0.5, c[0] + 0.5])
+    mid = 0.5 * (c[1:] + c[:-1])
+    return np.concatenate([[c[0] - (mid[0] - c[0])], mid, [c[-1] + (c[-1] - mid[-1])]])
+
+
+def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
+    kns = _kns(plane)
+    ncol = max(1, len(kns))
+    fig, axes = plt.subplots(len(QUANTITIES), ncol, figsize=(1.7 * ncol + 0.9, 6.8),
+                             squeeze=False, sharex=True, sharey=True, constrained_layout=True)
+    for row, q in enumerate(QUANTITIES):
+        sub = plane[(plane["quantity"] == q) & plane["valid"]] if len(plane) else plane
+        values = np.abs(sub["rel"].to_numpy(float)) if len(sub) else np.array([])
+        values = values[np.isfinite(values)]
+        limit = min(1.0, float(np.percentile(values, 98))) if values.size else 1.0
+        norm = TwoSlopeNorm(vcenter=0.0, vmin=-max(limit, 1e-3), vmax=max(limit, 1e-3))
+        mesh = None
+        for col, kn in enumerate(kns):
+            ax = axes[row, col]
+            d = plane[(plane["kn"] == kn) & (plane["quantity"] == q)]
+            xs, zs = np.sort(d["x"].unique()), np.sort(d["z"].unique())
+            grid = np.full((zs.size, xs.size), np.nan)
+            rel = np.where(d["valid"], d["rel"], np.nan)
+            grid[np.searchsorted(zs, d["z"]), np.searchsorted(xs, d["x"])] = rel
+            mesh = ax.pcolormesh(_edges(xs), _edges(zs), np.ma.masked_invalid(grid),
+                                 cmap=CMAP_ERROR, norm=norm, shading="flat")
+            ax.set_aspect("equal")
+            if row == 0:
+                ax.set_title(rf"{KN_LABEL} $=$ {kn_text(kn)}", fontsize=8)
+            if row == len(QUANTITIES) - 1:
+                ax.set_xlabel(r"$x/D$")
+            if col == 0:
+                ax.set_ylabel(r"$z/D$")
+        if mesh is not None:
+            fig.colorbar(mesh, ax=axes[row, :].tolist(), label=ERROR_LABEL[q], shrink=0.9)
+    return _save(fig, out_dir, "field_error")
+
+
+def draw_all(lines: pd.DataFrame, totals: pd.DataFrame, plane: pd.DataFrame,
+             out_dir: Path) -> list[Path]:
+    """Every figure of the family comparison into ``out_dir``; the paths written."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    with plt.rc_context(STYLE):
+        for line in LINES:
+            paths += _profiles(lines, line, out_dir)
+            paths += _errors(lines, line, out_dir)
+        for q in QUANTITIES:
+            paths += _total(totals, q, out_dir)
+        paths += _field(plane, out_dir)
+    return paths
