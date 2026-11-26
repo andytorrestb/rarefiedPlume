@@ -99,3 +99,25 @@ def test_main_runs_and_reports(tmp_path, capsys):
     write_case(tmp_path / "C", "Kn1_zD25", kn=1.0, zd=25)
     assert family.main([str(tmp_path / "C"), str(tmp_path / "out"), "--no-figures"]) == 0
     assert "Kn1_zD25" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("damage", ["summary_keys", "time_mismatch", "truncated_csv", "face_count"])
+def test_half_written_results_are_skipped(tmp_path, damage):
+    d = write_case(tmp_path, "Kn1_zD25", kn=1.0, zd=25) / "results"
+    if damage == "summary_keys":
+        (d / "plate_summary.yaml").write_text("time: '1.0'\nsymmetry_multiplicity: 4\n")
+    elif damage == "time_mismatch":
+        (d / "cai_comparison.yaml").write_text("time: '2.0'\nleg: sampling\nfaces: 144\n")
+    elif damage == "truncated_csv":
+        text = (d / "cai_comparison.csv").read_text()
+        (d / "cai_comparison.csv").write_text(text[: len(text) - 40])
+    else:
+        (d / "cai_comparison.yaml").write_text("time: '1.0'\nleg: sampling\nfaces: 150\n")
+    cases, skipped = family.discover_cases(tmp_path)
+    assert cases == [] and "Kn1_zD25" in skipped
+
+
+def test_unreadable_bytes_are_skipped(tmp_path):
+    d = write_case(tmp_path, "Kn1_zD25", kn=1.0, zd=25)
+    (d / "case.yaml").write_bytes(b"\xff\xfe\x00bad")
+    assert family.discover_cases(tmp_path)[0] == []

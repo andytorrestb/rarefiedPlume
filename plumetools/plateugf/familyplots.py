@@ -77,6 +77,12 @@ def _legend(fig, entries, title: str, extra=()) -> None:
     fig.legend(handles=[*handles, *extra], title=title, loc="outside right center")
 
 
+def error_limit(values: np.ndarray) -> float:
+    """Symmetric y-limit of an error panel: the largest finite |error|, so no
+    curve is ever cut off (the low-Kn_e errors are the point of the figure)."""
+    return _symmetric_limit(np.asarray(values, float), 100)
+
+
 def _symmetric_limit(values: np.ndarray, pct: float) -> float:
     finite = np.abs(values[np.isfinite(values)])
     return max(0.01, 1.05 * float(np.percentile(finite, pct))) if finite.size else 1.0
@@ -113,7 +119,7 @@ def _line_figure(data: pd.DataFrame, line: str, by: str, kind: str, title: str,
                         **_hollow(leg, colour))
         if kind == "errors":
             ax.axhline(0.0, color="0.5", lw=0.5)
-            lim = _symmetric_limit(data[f"{q}_rel"].to_numpy(float), 99)
+            lim = error_limit(data[f"{q}_rel"].to_numpy(float))
             ax.set_ylim(-lim, lim)
             ax.set_ylabel(ERROR_LABEL[q])
         else:

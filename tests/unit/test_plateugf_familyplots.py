@@ -33,3 +33,9 @@ def test_draw_all_counts(tmp_path):
 def test_single_case_still_draws(tmp_path):
     tables = build_tables(tmp_path, [(10.0, 25)])
     assert len(familyplots.draw_all(*tables, tmp_path / "out")) == 2 * (5 + 4 + 4)
+
+
+def test_error_axis_never_hides_the_largest_error():
+    import numpy as np
+    values = np.r_[np.linspace(-0.05, 0.05, 500), 2.4, np.nan]
+    assert familyplots.error_limit(values) >= 2.4

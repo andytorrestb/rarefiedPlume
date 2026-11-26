@@ -53,7 +53,7 @@ class PlateCase:
 def _yaml(path: Path) -> dict:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
         raise FamilyError(f"{path.name} is not valid YAML ({exc.__class__.__name__})") from None
     if not isinstance(data, dict):
         raise FamilyError(f"{path.name} is not a mapping")
@@ -63,12 +63,36 @@ def _yaml(path: Path) -> dict:
 def _csv(path: Path, required: tuple[str, ...]) -> pd.DataFrame:
     try:
         table = pd.read_csv(path)
-    except (pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+    except (pd.errors.ParserError, pd.errors.EmptyDataError, OSError,
+            UnicodeDecodeError) as exc:
         raise FamilyError(f"{path.name} unreadable ({exc.__class__.__name__})") from None
     missing = [c for c in required if c not in table.columns]
     if missing:
         raise FamilyError(f"{path.name} lacks column(s) {', '.join(missing)}")
+    if table[list(required)].isna().to_numpy().any():
+        raise FamilyError(f"{path.name} has empty or truncated values (being rewritten?)")
     return table
+
+
+def _consistent(faces: pd.DataFrame, loads: pd.DataFrame, comparison: dict, summary: dict) -> None:
+    """The four result files describe one post-processing run: ``runPost.sh``
+    writes them one after another, so a case being re-post-processed can be
+    caught half-way."""
+    force = summary.get("force_on_plate_n")
+    if not isinstance(force, list) or not force or "heat_load_w" not in summary:
+        raise FamilyError("plate_summary.yaml lacks force_on_plate_n or heat_load_w")
+    times = [summary.get("time"), comparison.get("time")]
+    try:
+        same = abs(float(times[0]) - float(times[1])) <= 1e-9 * max(abs(float(times[1])), 1e-30)
+    except (TypeError, ValueError):
+        same = False
+    if not same:
+        raise FamilyError(f"plate_summary.yaml (time {times[0]}) and cai_comparison.yaml "
+                          f"(time {times[1]}) are from different runs")
+    upstream = int((loads["side"] == 1).sum())
+    if comparison.get("faces", len(faces)) != len(faces) or len(faces) != upstream:
+        raise FamilyError(f"face counts disagree: cai_comparison.yaml {comparison.get('faces')}, "
+                          f"cai_comparison.csv {len(faces)}, plate_loads.csv upstream {upstream}")
 
 
 def load_case(case_dir: Path) -> PlateCase:
@@ -94,13 +118,14 @@ def load_case(case_dir: Path) -> PlateCase:
     named = re.search(r"_zD(\d+(?:\.\d+)?)$", case_dir.name)
     if named and abs(float(named.group(1)) - zd) > 1e-6 * max(zd, 1.0):
         raise FamilyError(f"name says z/D {named.group(1)} but case.yaml gives {zd:g}")
+    faces = _csv(results / "cai_comparison.csv", FACE_COLUMNS)
+    loads = _csv(results / "plate_loads.csv", LOAD_COLUMNS)
+    summary = _yaml(results / "plate_summary.yaml")
+    _consistent(faces, loads, comparison, summary)
     return PlateCase(
         name=case_dir.name, kn=kn, zd=round(zd, 6), standoff_m=standoff,
         size_y_m=size_y, size_z_m=size_z, time=str(comparison.get("time", "?")),
-        leg=str(comparison.get("leg", "?")),
-        faces=_csv(results / "cai_comparison.csv", FACE_COLUMNS),
-        loads=_csv(results / "plate_loads.csv", LOAD_COLUMNS),
-        summary=_yaml(results / "plate_summary.yaml"))
+        leg=str(comparison.get("leg", "?")), faces=faces, loads=loads, summary=summary)
 
 
 def discover_cases(cases_dir: Path) -> tuple[list[PlateCase], dict[str, str]]:
@@ -328,6 +353,14 @@ def load_pivots(path: Path) -> dict:
     for name, spec in pivots.items():
         if not isinstance(spec, dict):
             raise FamilyError(f"{path.name}: pivot {name} is not a mapping")
+        for key in ("offset_m", "extra_m"):
+            value = spec.get(key, [0.0, 0.0, 0.0])
+            if not (isinstance(value, list) and len(value) == 3
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)):
+                raise FamilyError(f"{path.name}: pivot {name}: {key} must be 3 numbers [x, y, z] in m")
+        half = spec.get("offset_y_half_span", 0.0)
+        if not isinstance(half, (int, float)) or isinstance(half, bool):
+            raise FamilyError(f"{path.name}: pivot {name}: offset_y_half_span must be a number")
     return pivots
 
 
@@ -479,7 +512,11 @@ def main(argv: list[str] | None = None) -> int:
     if not cases:
         print("no case could be loaded")
         return 1
-    paths = write_outputs(cases, skipped, args.out, draw=not args.no_figures)
+    try:
+        paths = write_outputs(cases, skipped, args.out, draw=not args.no_figures)
+    except FamilyError as exc:
+        print(f"stopped: {exc}")
+        return 1
     integrated = integrated_table(cases).query("scope == 'whole'")
     print(f"{'case':<16}{'Kn_e':>8}{'z/D':>6}{'leg':>10}{'F/F_C':>8}{'Q/Q_C':>8}")
     for c in cases:

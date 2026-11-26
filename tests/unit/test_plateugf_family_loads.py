@@ -81,3 +81,20 @@ def test_moment_table_rows(tmp_path):
     assert root.loc["sim_upstream", "Mz"] / root.loc["cai", "Mz"] == pytest.approx(1.1)
     half = t.query("item == 'half_y' and source == 'cai'").iloc[0]
     assert 0 < half["s_cp_over_H"] < 6.0 / 5.0
+
+
+@pytest.mark.parametrize("text", ["", "station_cm:\n  extra_m: [0, -30]\n",
+                                  "wing_root:\n  offset_y_half_span: left\n"])
+def test_malformed_pivots_raise_family_error(tmp_path, text):
+    path = tmp_path / "pivots.yaml"
+    path.write_text(text)
+    with pytest.raises(family.FamilyError):
+        family.load_pivots(path)
+
+
+def test_main_reports_bad_pivots_without_traceback(tmp_path, capsys):
+    write_case(tmp_path / "C", "Kn1_zD25", kn=1.0, zd=25)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "pivots.yaml").write_text("station_cm:\n  extra_m: [0, -30]\n")
+    assert family.main([str(tmp_path / "C"), str(tmp_path / "out"), "--no-figures"]) == 1
+    assert "station_cm" in capsys.readouterr().out
