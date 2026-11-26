@@ -17,8 +17,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import yaml
+
+from plumetools.cai2012ugf.family import error_stats
 
 FACE_COLUMNS = ("y_m", "z_m", "area_m2", "p_sim_pa", "p_cai_pa", "tau_sim_pa", "tau_cai_pa",
                 "q_sim_w_per_m2", "q_cai_w_per_m2")
@@ -110,3 +113,98 @@ def discover_cases(cases_dir: Path) -> tuple[list[PlateCase], dict[str, str]]:
         except FamilyError as exc:
             skipped[case_dir.name] = str(exc)
     return sorted(cases, key=lambda c: (c.zd, -c.kn)), skipped
+
+
+# --------------------------------------------------------------------------- #
+# lines, local errors, totals
+# --------------------------------------------------------------------------- #
+
+QUANTITIES = ("p", "tau", "q")
+COLUMNS = {"p": ("p_sim_pa", "p_cai_pa"), "tau": ("tau_sim_pa", "tau_cai_pa"),
+           "q": ("q_sim_w_per_m2", "q_cai_w_per_m2")}
+LINES = ("along_y", "along_z")
+REL_FLOOR = 1e-3       # relative error only where Cai >= this fraction of its peak
+ROW_HALF_WIDTH = 0.51  # a face is on a centreline if its centre is within this x sqrt(area)
+
+
+def centre_scales(case: PlateCase) -> dict[str, float]:
+    """Cai's pressure and heat flux at the face nearest the plate centre, and
+    Cai's peak shear over the face (Cai's shear vanishes at the centre)."""
+    f = case.faces
+    centre = int(np.argmin(np.hypot(f["y_m"].to_numpy(), f["z_m"].to_numpy())))
+    return {"p": float(f["p_cai_pa"].iloc[centre]), "q": float(f["q_cai_w_per_m2"].iloc[centre]),
+            "tau": float(f["tau_cai_pa"].max())}
+
+
+def _errors(rows: pd.DataFrame, scales: dict[str, float]) -> dict[str, np.ndarray]:
+    out = {}
+    for q, (sim_col, cai_col) in COLUMNS.items():
+        sim = rows[sim_col].to_numpy(float) / scales[q]
+        cai = rows[cai_col].to_numpy(float) / scales[q]
+        peak = np.nanmax(np.abs(cai)) if cai.size else 0.0
+        floor = (np.abs(cai) >= REL_FLOOR * peak) & (cai != 0.0)
+        rel = np.full(cai.shape, np.nan)
+        rel[floor] = (sim[floor] - cai[floor]) / cai[floor]
+        out.update({f"{q}_sim": sim, f"{q}_cai": cai, f"{q}_rel": rel, f"{q}_abs": sim - cai})
+    return out
+
+
+def _head(case: PlateCase, line: str, n: int) -> dict:
+    return {"case": [case.name] * n, "kn": case.kn, "zd": case.zd, "leg": case.leg, "line": line}
+
+
+def line_table(case: PlateCase, line: str) -> pd.DataFrame:
+    """The upstream faces on one plate centreline (``along_y``: the row touching
+    z = 0; ``along_z``: the column touching y = 0), sorted along it, normalised
+    (p/p_C0, q/q_C0, tau/tau_C,max on this line) with signed relative and
+    scaled-absolute errors."""
+    if line not in LINES:
+        raise ValueError(f"line must be one of {LINES}")
+    f = case.faces
+    along, across = ("y_m", "z_m") if line == "along_y" else ("z_m", "y_m")
+    on = np.abs(f[across].to_numpy()) <= ROW_HALF_WIDTH * np.sqrt(f["area_m2"].to_numpy())
+    rows = f[on].sort_values(along).reset_index(drop=True)
+    scales = centre_scales(case)
+    if len(rows):
+        scales["tau"] = float(rows["tau_cai_pa"].max()) or scales["tau"]
+    s = rows[along].to_numpy(float)
+    return pd.DataFrame({**_head(case, line, len(rows)), "s_m": s,
+                         "s_over_H": s / case.standoff_m,
+                         "area_m2": rows["area_m2"].to_numpy(float), **_errors(rows, scales)})
+
+
+def face_table(case: PlateCase) -> pd.DataFrame:
+    """Every upstream face, normalised and with errors as :func:`line_table`."""
+    f = case.faces
+    return pd.DataFrame({**_head(case, "face", len(f)),
+                         "y_over_H": f["y_m"].to_numpy(float) / case.standoff_m,
+                         "z_over_H": f["z_m"].to_numpy(float) / case.standoff_m,
+                         "area_m2": f["area_m2"].to_numpy(float),
+                         **_errors(f, centre_scales(case))})
+
+
+def region_stats(table: pd.DataFrame, q: str, weights=None) -> dict[str, float]:
+    """``error_stats`` keys: absolute over every point, relative above the floor."""
+    sim, cai = table[f"{q}_sim"].to_numpy(), table[f"{q}_cai"].to_numpy()
+    every = np.ones(len(table), bool)
+    out = error_stats(sim, cai, valid=every, scale=1.0, weights=weights)
+    rel = error_stats(sim, cai, valid=table[f"{q}_rel"].notna().to_numpy(), scale=1.0,
+                      weights=weights)
+    out.update({k: v for k, v in rel.items() if k.endswith("_rel")})
+    out["n_rel"] = rel["n_valid"]
+    return out
+
+
+def totals_table(cases: list[PlateCase]) -> pd.DataFrame:
+    """Per case x region (both lines unweighted, the face area-weighted) x quantity."""
+    rows = []
+    for case in cases:
+        regions = {line: (line_table(case, line), None) for line in LINES}
+        face = face_table(case)
+        regions["face"] = (face, face["area_m2"].to_numpy())
+        for region, (table, weights) in regions.items():
+            for q in QUANTITIES:
+                rows.append({"case": case.name, "kn": case.kn, "zd": case.zd, "leg": case.leg,
+                             "region": region, "quantity": q,
+                             **region_stats(table, q, weights)})
+    return pd.DataFrame(rows)
