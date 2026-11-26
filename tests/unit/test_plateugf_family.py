@@ -71,3 +71,31 @@ def test_totals_regions_and_weighting(tmp_path):
     assert set(tot["region"]) == {"along_y", "along_z", "face"}
     assert len(tot) == 9
     assert tot.query("quantity == 'p'")["rms_rel"].to_numpy() == pytest.approx(0.1)
+
+
+def test_write_outputs_files_and_metadata(tmp_path):
+    for kn, zd in ((10.0, 25), (1.0, 25), (1.0, 50)):
+        write_case(tmp_path / "C", f"Kn{kn:g}_zD{zd}", kn=kn, zd=zd)
+    (tmp_path / "C" / "Kn0p1_zD25").mkdir()
+    cases, skipped = family.discover_cases(tmp_path / "C")
+    family.write_outputs(cases, skipped, tmp_path / "out", draw=False)
+    names = {p.name for p in (tmp_path / "out").iterdir()}
+    assert {"lines.csv", "face_error.csv", "totals.csv", "integrated.csv",
+            "moments.csv", "pivots.yaml", "metadata.yaml"} <= names
+    meta = yaml.safe_load((tmp_path / "out" / "metadata.yaml").read_text())
+    assert {"p", "tau", "q", "s_over_H", "s_cp_over_H", "eps"} <= set(meta["nomenclature"])
+    assert meta["pivots"]["station_cm"]["placeholder"] is True
+    assert meta["skipped"] == {"Kn0p1_zD25": "no results/ (not post-processed yet)"}
+    assert meta["cases"]["Kn1_zD50"]["summary_check"] < 1e-9
+    assert "judged" in meta["note"]
+
+
+def test_main_returns_1_when_nothing_loads(tmp_path):
+    (tmp_path / "C").mkdir()
+    assert family.main([str(tmp_path / "C"), str(tmp_path / "out"), "--no-figures"]) == 1
+
+
+def test_main_runs_and_reports(tmp_path, capsys):
+    write_case(tmp_path / "C", "Kn1_zD25", kn=1.0, zd=25)
+    assert family.main([str(tmp_path / "C"), str(tmp_path / "out"), "--no-figures"]) == 0
+    assert "Kn1_zD25" in capsys.readouterr().out
