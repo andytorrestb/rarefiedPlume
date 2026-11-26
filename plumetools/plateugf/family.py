@@ -294,3 +294,88 @@ def summary_check(case: PlateCase) -> float:
     ours = (float(mirror(sp, sf)[1][:, 0].sum()), float(sh.sum()) * len(_IMAGES))
     theirs = (float(case.summary["force_on_plate_n"][0]), float(case.summary["heat_load_w"]))
     return max(abs(a - b) / abs(b) if b else abs(a) for a, b in zip(ours, theirs))
+
+
+# --------------------------------------------------------------------------- #
+# moments about ISS-relevant pivots, half-plate centres of pressure
+# --------------------------------------------------------------------------- #
+
+DEFAULT_PIVOTS = {
+    "plate_centre": {
+        "offset_m": [0.0, 0.0, 0.0],
+        "note": "the plate centre on its upstream face; a check (zero for a centred plume)"},
+    "wing_root": {
+        "offset_y_half_span": -1.0,
+        "note": "the wing root at the -y plate edge (ISS beta-gimbal end): root bending about z"},
+    "station_cm": {
+        "offset_y_half_span": -1.0, "extra_m": [0.0, -30.0, 0.0], "placeholder": True,
+        "note": "the station centre of mass (attitude-disturbance torque). PLACEHOLDER: "
+                "30 m inboard of the wing root; set extra_m to the real arm and placeholder: false"},
+}
+_PIVOTS_HEADER = ("# Moment pivots of the plate family comparison, relative to the plate centre\n"
+                  "# (H, 0, 0): point = centre + offset_m + offset_y_half_span*(0, L_y/2, 0) + extra_m.\n"
+                  "# Written once with defaults; edit freely, reruns keep your values.\n")
+
+
+def load_pivots(path: Path) -> dict:
+    """The pivots in ``path``; written with :data:`DEFAULT_PIVOTS` if absent."""
+    path = Path(path)
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_PIVOTS_HEADER + yaml.safe_dump(DEFAULT_PIVOTS, sort_keys=False),
+                        encoding="utf-8")
+    pivots = _yaml(path)
+    for name, spec in pivots.items():
+        if not isinstance(spec, dict):
+            raise FamilyError(f"{path.name}: pivot {name} is not a mapping")
+    return pivots
+
+
+def pivot_point(case: PlateCase, spec: dict) -> np.ndarray:
+    point = np.array([case.standoff_m, 0.0, 0.0])
+    point += np.asarray(spec.get("offset_m", [0.0, 0.0, 0.0]), float)
+    point += float(spec.get("offset_y_half_span", 0.0)) * np.array([0.0, 0.5 * case.size_y_m, 0.0])
+    point += np.asarray(spec.get("extra_m", [0.0, 0.0, 0.0]), float)
+    return point
+
+
+def moment(points: np.ndarray, forces: np.ndarray, pivot) -> np.ndarray:
+    """Full-plate moment [N m] about ``pivot`` of the QUARTER's faces, mirrored
+    into their four images: sum (r_i - P) x F_i."""
+    p, f = mirror(points, forces)
+    return np.cross(p - np.asarray(pivot, float), f).sum(axis=0)
+
+
+def half_plate(points: np.ndarray, forces: np.ndarray, axis: str) -> dict:
+    """The half of the full plate with y > 0 (``axis='y'``) or z > 0: its normal
+    force, its bending moment about the plate centreline (sum s Fx) and its
+    centre of pressure s_cp = M / F."""
+    column = {"y": 1, "z": 2}[axis]
+    p, f = mirror(points, forces)
+    half = p[:, column] > 0.0
+    force = float(f[half, 0].sum())
+    bending = float((p[half, column] * f[half, 0]).sum())
+    return {"F_half_N": force, "M_half_Nm": bending, "s_cp_m": _ratio(bending, force)}
+
+
+def moment_table(cases: list[PlateCase], pivots: dict) -> pd.DataFrame:
+    """Per case x item (each pivot, ``half_y``, ``half_z``) x source
+    (``sim_whole``, ``sim_upstream``, ``cai``)."""
+    rows = []
+    for case in cases:
+        sources = {"sim_whole": sim_forces(case, "whole")[:2],
+                   "sim_upstream": sim_forces(case, "upstream")[:2], "cai": cai_forces(case)[:2]}
+        head = {"case": case.name, "kn": case.kn, "zd": case.zd, "leg": case.leg}
+        for source, (points, forces) in sources.items():
+            for name, spec in pivots.items():
+                pivot = pivot_point(case, spec)
+                m = moment(points, forces, pivot)
+                rows.append({**head, "item": name, "source": source,
+                             "pivot_x_m": pivot[0], "pivot_y_m": pivot[1], "pivot_z_m": pivot[2],
+                             "Mx": m[0], "My": m[1], "Mz": m[2],
+                             "placeholder": bool(spec.get("placeholder", False))})
+            for axis in ("y", "z"):
+                h = half_plate(points, forces, axis)
+                rows.append({**head, "item": f"half_{axis}", "source": source, **h,
+                             "s_cp_over_H": h["s_cp_m"] / case.standoff_m, "placeholder": False})
+    return pd.DataFrame(rows)
