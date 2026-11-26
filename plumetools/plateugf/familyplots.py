@@ -249,7 +249,8 @@ def _moments(moments: pd.DataFrame, out_dir: Path) -> list[Path]:
         ax.axhline(1.0, color="0.5", lw=0.5)
         ax.set_ylabel(label)
         if item in set(moments.loc[moments["placeholder"].astype(bool), "item"]):
-            _tag(ax, "placeholder pivot")
+            ax.text(0.97, 0.05, "placeholder pivot", transform=ax.transAxes, ha="right",
+                    va="bottom", color="0.4")
     for ax, (item, label) in zip(axes[1], (("half_y", r"$y_{cp}/H$"), ("half_z", r"$z_{cp}/H$"))):
         d = moments[moments["item"] == item]
         for (zd, source), part in d[d["source"].isin(["sim_whole", "cai"])].groupby(["zd", "source"]):
