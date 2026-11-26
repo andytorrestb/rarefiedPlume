@@ -72,3 +72,18 @@ cd Cases/Kn1_np1x && qsub runCase.sh   # Kn = 0.1 and 1 first (the cross-check)
   is configurable (`maxSubCellLevels`, default 10).
 * Cell weighting **off**: one particle weight, as in the dsmcFoam suite, and the
   same near-vacuum start.
+
+## Family comparison with Cai (across Kn_e)
+
+```bash
+python -m plumetools.cai2012ugf.family          # Cases/ -> results/family/
+```
+
+Compares every case with finished comparison outputs (`results/comparison.yaml`,
+`centerline_extended.csv`, `meridional_plane.csv`) with Cai's collisionless
+solution across the Kn_e sweep: the centreline, rays at θ = 5, 10, 20, 40, 80°,
+and the meridional plane. Writes 17 figures (PNG + PDF), `lines.csv`,
+`totals.csv`, `plane_error.csv` and `metadata.yaml` (symbols, definitions,
+exclusions, cases used and skipped) to `results/family/`. Unfinished cases are
+skipped; re-run it as cases finish. Design:
+[`docs/superpowers/specs/2026-11-25-cai-ugf-family-comparison-design.md`](../../docs/superpowers/specs/2026-11-25-cai-ugf-family-comparison-design.md).

@@ -1,6 +1,8 @@
 """Figures of the cai2012-unigas family comparison (plan Task 4)."""
 from __future__ import annotations
 
+import numpy as np
+import pandas as pd
 from test_cai2012ugf_family import fake_family  # shared fixture builder
 
 from plumetools.cai2012ugf import family, familyplots
@@ -30,3 +32,12 @@ def test_kn_colour_is_fixed_and_clipped():
     assert familyplots.kn_colour(1e2) == familyplots.kn_colour(1e5)
     assert familyplots.kn_colour(1e-4) == familyplots.kn_colour(1e-9)
     assert familyplots.kn_colour(1.0) != familyplots.kn_colour(0.01)
+
+
+def test_field_grid_has_no_holes_with_jittered_duplicated_cells():
+    from test_cai2012ugf_family import jittered, uniform_plane
+    plane = jittered(uniform_plane())
+    d = pd.DataFrame({"x": plane["x_over_D"], "z": plane["z_over_D"],
+                      "rel": 0.1, "valid": True})
+    xs, zs, grid = familyplots.plane_grid(d)
+    assert grid.shape == (100, 100) and np.isfinite(grid).all()

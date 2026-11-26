@@ -194,6 +194,24 @@ def error_stats(sim, cai, *, valid, scale: float, weights=None) -> dict[str, flo
     return out
 
 
+#: Centre coordinates closer than this (in D) are one grid line. The CSVs carry
+#: ~5e-9 D of round-off jitter; real cell spacing is >= 0.027 D.
+COORDINATE_TOLERANCE = 1e-6
+
+
+def snap_coordinates(values, tol: float = COORDINATE_TOLERANCE) -> np.ndarray:
+    """Each value replaced by the smallest value of its cluster, where sorted
+    values closer than ``tol`` form one cluster (merges round-off jitter)."""
+    values = np.asarray(values, dtype=float)
+    order = np.argsort(values, kind="stable")
+    ordered = values[order]
+    starts = np.concatenate([[True], np.diff(ordered) > tol])
+    representative = ordered[starts][np.cumsum(starts) - 1]
+    out = np.empty_like(values)
+    out[order] = representative
+    return out
+
+
 def _cell_widths(centres: np.ndarray) -> np.ndarray:
     """Width per distinct centre coordinate: edges at the midpoints, the end
     cells mirroring their inner half-spacing."""
@@ -207,10 +225,11 @@ def _cell_widths(centres: np.ndarray) -> np.ndarray:
 
 def plane_cell_areas(plane: pd.DataFrame) -> np.ndarray:
     """Area (in D^2) of each centre-plane cell from the neighbour spacing of the
-    sorted distinct x and z centre coordinates (the plane grid is rectilinear)."""
+    sorted distinct x and z centre coordinates (the plane grid is rectilinear;
+    round-off jitter in the coordinates is merged first, ``snap_coordinates``)."""
     out = np.empty(len(plane))
     for axis, col in (("x", "x_over_D"), ("z", "z_over_D")):
-        values = plane[col].to_numpy(float)
+        values = snap_coordinates(plane[col].to_numpy(float))
         uniq = np.sort(np.unique(values))
         width = _cell_widths(values)[np.searchsorted(uniq, values)]
         out = width if axis == "x" else out * width
@@ -266,3 +285,113 @@ def family_tables(cases: list[FamilyCase]) -> tuple[pd.DataFrame, pd.DataFrame, 
     lines = pd.concat(line_rows, ignore_index=True) if line_rows else pd.DataFrame()
     planes = pd.concat(plane_rows, ignore_index=True) if plane_rows else pd.DataFrame()
     return lines, pd.DataFrame(total_rows), planes
+
+
+# --------------------------------------------------------------------------- #
+# outputs and the command
+# --------------------------------------------------------------------------- #
+
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CASES = ROOT / "cases" / "cai2012-unigas" / "Cases"
+DEFAULT_OUT = ROOT / "cases" / "cai2012-unigas" / "results" / "family"
+
+
+def _metadata(cases: list[FamilyCase], skipped: dict[str, str]) -> dict:
+    figures = {}
+    for line in LINES:
+        where = "the centreline" if LINES[line] is None else f"the {LINES[line]:g} deg ray"
+        figures[f"profiles_{line}"] = f"n, u, T, p along {where}: USP-DSMC solid, Cai dashed, colour = Kn_e"
+        figures[f"error_{line}"] = f"signed relative error eps_q along {where}, colour = Kn_e"
+    for q in QUANTITIES:
+        figures[f"total_{q}"] = (f"RMS relative error of {q} vs Kn_e: one curve per line "
+                                 "(bin-weighted) and the plane (area-weighted)")
+    figures["field_error"] = ("signed relative error on the meridional plane; rows n, u, T, p; "
+                              "columns Kn_e; symmetric colour scale per row, "
+                              "limit min(1, 98th percentile |eps|)")
+    return {
+        "generated_by": "python -m plumetools.cai2012ugf.family",
+        "statement": ("NON-PRODUCTION: every case is non-production (comparison.yaml); "
+                      "differences are reported, no tolerance is applied"),
+        "reference": ("Cai's collisionless analytical solution: the bin-matched *_analytical "
+                      "columns of each case's centerline_extended.csv and meridional_plane.csv "
+                      "(written by Allcompare.py)"),
+        "cases": [{"name": c.name, "Kn_e": c.kn, "time": c.time, "status": c.status,
+                   "S0": c.speed_ratio} for c in cases],
+        "skipped": dict(skipped),
+        "symbols": {
+            "n/n_0": "number density over the exit density",
+            "u sqrt(beta_0)": ("velocity times sqrt(beta_0), beta_0 = 1/(2 R T_0): axial U on the "
+                               "centreline, u_R (along the ray from the exit centre) on rays and plane"),
+            "T/T_0": "translational temperature over the exit temperature",
+            "p/p_0": "pressure n k T over the exit pressure",
+            "x/D": "axial distance from the exit plane over the exit diameter",
+            "R/D": "distance from the exit centre over the exit diameter",
+            "z/D": "distance from the axis in the meridional plane over the exit diameter",
+            "theta": "polar angle of a ray from the axis, at the exit centre",
+            "Kn_e": "exit Knudsen number (on the diameter)",
+            "eps_q": "signed relative error (sim - Cai)/Cai of quantity q",
+            "<eps_q^2>^(1/2)": "RMS of |eps_q| over a line (per bin) or the plane (per area)",
+        },
+        "definitions": {
+            "relative_error": "(sim - Cai)/Cai, where Cai != 0; statistics use |.|",
+            "absolute_error": "|sim - Cai| / scale; scale 1 for n, T, p and S0 for u",
+            "plane_velocity": ("u_R sqrt(beta_0) on rays and plane (comparison.yaml's plane "
+                               "velocity is the axial u_x, whose Cai value is small at large "
+                               "angles); equals the axial U on the axis"),
+            "rays": (f"valid centre-plane cells within +/-{WEDGE_HALF_WIDTH_DEG} deg of theta, "
+                     f"both half-planes pooled, binned along R/D in {BIN_D} D bins; bin value = "
+                     "plain mean of its cells"),
+            "line_totals": "RMS, mean and max over the valid bins (equal weight per bin)",
+            "plane_totals": ("area-weighted (cell area from neighbour spacing of the centre "
+                             "coordinates) in the figures; per-cell also in totals.csv"),
+        },
+        "exclusions": {"density_floor_n_over_n0": DENSITY_FLOOR,
+                       "nozzle_lip_zone": "cells within 0.1 D of the nozzle lip (Allcompare.py)",
+                       "unoccupied": "cells with no particles"},
+        "tables": {"lines.csv": "every line profile point: sim, Cai, signed rel and abs error",
+                   "totals.csv": "RMS/mean/max rel and abs error per case, region, quantity, weighting",
+                   "plane_error.csv": "signed relative error per centre-plane cell"},
+        "figures": figures,
+    }
+
+
+def write_outputs(cases: list[FamilyCase], skipped: dict[str, str], out_dir: Path) -> list[Path]:
+    """Tables, metadata and figures into ``out_dir`` (files overwritten by name;
+    nothing else in the directory is touched)."""
+    from plumetools.cai2012ugf import familyplots
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines, totals, plane = family_tables(cases)
+    paths = [out_dir / "lines.csv", out_dir / "totals.csv", out_dir / "plane_error.csv",
+             out_dir / "metadata.yaml"]
+    lines.to_csv(paths[0], index=False)
+    totals.to_csv(paths[1], index=False)
+    plane.to_csv(paths[2], index=False)
+    paths[3].write_text("# GENERATED by python -m plumetools.cai2012ugf.family -- do not edit.\n"
+                        + yaml.safe_dump(_metadata(cases, skipped), sort_keys=False, width=100),
+                        encoding="utf-8")
+    return paths + familyplots.draw_all(lines, totals, plane, out_dir)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("cases_dir", nargs="?", type=Path, default=DEFAULT_CASES)
+    parser.add_argument("out_dir", nargs="?", type=Path, default=DEFAULT_OUT)
+    args = parser.parse_args(argv)
+    cases, skipped = discover_cases(args.cases_dir)
+    for name, reason in skipped.items():
+        print(f"skip {name}: {reason}")
+    if not cases:
+        print(f"family: no finished case under {args.cases_dir}")
+        return 1
+    paths = write_outputs(cases, skipped, args.out_dir)
+    print(f"compared {len(cases)} case(s) (Kn_e = "
+          f"{', '.join(f'{c.kn:g}' for c in cases)}); wrote {len(paths)} files to {args.out_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

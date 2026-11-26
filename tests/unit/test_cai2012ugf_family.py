@@ -242,3 +242,64 @@ def test_empty_ray_gives_nan_totals(tmp_path):
     _, totals, _ = family.family_tables([load_one(tmp_path, plane=uniform_plane(z_max=0.05))])
     row = totals.query("region == 'theta80' and quantity == 'n'").iloc[0]
     assert row["n_valid"] == 0 and np.isnan(row["rms_rel"])
+
+
+# --------------------------------------------------------------------------- #
+# Task 5: command, metadata
+# --------------------------------------------------------------------------- #
+
+def test_main_writes_tables_metadata_and_figures(tmp_path):
+    cases_dir = tmp_path / "Cases"
+    fake_family(cases_dir, kns=(100.0, 1.0))
+    (cases_dir / "Kn0p001_np1x" / "results").mkdir(parents=True)
+    out = tmp_path / "family"
+    assert family.main([str(cases_dir), str(out)]) == 0
+    meta = yaml.safe_load((out / "metadata.yaml").read_text())
+    assert {c["name"] for c in meta["cases"]} == {"Kn100_np1x", "Kn1_np1x"}
+    assert "Kn0p001_np1x" in meta["skipped"]
+    assert "u_R" in meta["definitions"]["plane_velocity"]
+    assert set(meta["figures"]) >= {"profiles_centreline", "field_error", "total_n"}
+    for name in ("lines.csv", "totals.csv", "plane_error.csv"):
+        assert (out / name).is_file()
+    assert len(list(out.glob("*.pdf"))) == 17 and len(list(out.glob("*.png"))) == 17
+
+
+def test_rerun_overwrites_and_keeps_unrelated_files(tmp_path):
+    cases_dir = tmp_path / "Cases"
+    fake_family(cases_dir, kns=(1.0,))
+    out = tmp_path / "family"
+    out.mkdir()
+    (out / "notes.txt").write_text("x")
+    assert family.main([str(cases_dir), str(out)]) == 0
+    assert family.main([str(cases_dir), str(out)]) == 0
+    assert (out / "notes.txt").read_text() == "x" and len(list(out.glob("*.png"))) == 17
+
+
+def test_no_finished_case_is_an_error_not_a_crash(tmp_path):
+    (tmp_path / "Cases" / "Kn1_np1x" / "results").mkdir(parents=True)
+    assert family.main([str(tmp_path / "Cases"), str(tmp_path / "out")]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Final review fix: centre coordinates jittered by ~1e-9 D (real Kn0p1/Kn0p01 planes)
+# --------------------------------------------------------------------------- #
+
+def jittered(plane: pd.DataFrame) -> pd.DataFrame:
+    """Half the cells' coordinates nudged by 5e-9 D, as in the real CSVs, and
+    every cell duplicated (the cells either side of the plane share x, z)."""
+    out = plane.copy()
+    out.loc[out.index[::2], "x_over_D"] += 5e-9
+    out.loc[out.index[1::2], "z_over_D"] -= 1e-9
+    return pd.concat([out, plane], ignore_index=True)
+
+
+def test_snap_merges_jitter_but_not_real_spacing():
+    v = np.array([1.0, 1.0 + 5e-9, 1.0267, 1.0267 - 1e-9, 2.0])
+    s = family.snap_coordinates(v)
+    assert len(np.unique(s)) == 3 and s[0] == s[1] and s[2] == s[3]
+
+
+def test_area_weighting_survives_jitter():
+    plane = jittered(graded_plane())
+    a = family.plane_cell_areas(plane)
+    assert a.sum() == pytest.approx(2 * plane_extent_area(graded_plane()), rel=1e-6)

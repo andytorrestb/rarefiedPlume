@@ -23,7 +23,7 @@ import pandas as pd  # noqa: E402
 from matplotlib.colors import TwoSlopeNorm  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
-from plumetools.cai2012ugf.family import LINES, QUANTITIES  # noqa: E402
+from plumetools.cai2012ugf.family import LINES, QUANTITIES, snap_coordinates  # noqa: E402
 
 STYLE = {
     "font.family": "serif", "mathtext.fontset": "cm", "font.size": 9,
@@ -82,9 +82,10 @@ def _kns(table: pd.DataFrame) -> list[float]:
     return sorted(table["kn"].unique(), reverse=True) if len(table) else []
 
 
-def _kn_legend(ax, kns, extra=()):
+def _kn_legend(fig, kns, extra=()):
+    """One legend for the whole figure, outside the panels (never over data)."""
     handles = [Line2D([], [], color=kn_colour(k), label=kn_text(k)) for k in kns]
-    ax.legend(handles=[*handles, *extra], title=KN_LABEL, loc="best")
+    fig.legend(handles=[*handles, *extra], title=KN_LABEL, loc="outside right center")
 
 
 def _grid_axes():
@@ -95,10 +96,11 @@ def _profiles(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
     data = lines[lines["line"] == line]
     fig, axes = _grid_axes()
     for ax, q in zip(axes.flat, QUANTITIES):
-        for kn in _kns(data):
+        for i, kn in enumerate(_kns(data)):
             d = data[(data["kn"] == kn) & (data["quantity"] == q) & data["valid"]]
             ax.plot(d["s"], d["sim"], "-", color=kn_colour(kn))
-            ax.plot(d["s"], d["cai"], "--", color=kn_colour(kn))
+            if i == 0:          # Cai's solution does not depend on Kn_e: drawn once
+                ax.plot(d["s"], d["cai"], "--", color="k", zorder=3)
         if q == "n" and (data.query("quantity == 'n' and valid")[["sim", "cai"]] > 0).any().any():
             ax.set_yscale("log")
         ax.set_xlabel(_distance_label(line))
@@ -107,7 +109,7 @@ def _profiles(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
                       ha="right", va="top")
     styles = (Line2D([], [], color="k", ls="-", label="USP–DSMC"),
               Line2D([], [], color="k", ls="--", label="Cai"))
-    _kn_legend(axes.flat[1], _kns(data), styles)
+    _kn_legend(fig, _kns(data), styles)
     return _save(fig, out_dir, f"profiles_{line}")
 
 
@@ -129,7 +131,7 @@ def _errors(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
         ax.set_ylabel(ERROR_LABEL[q])
     axes.flat[0].text(0.97, 0.95, line_tag(line), transform=axes.flat[0].transAxes,
                       ha="right", va="top")
-    _kn_legend(axes.flat[1], _kns(data))
+    _kn_legend(fig, _kns(data))
     return _save(fig, out_dir, f"error_{line}")
 
 
@@ -162,6 +164,23 @@ def _edges(centres: np.ndarray) -> np.ndarray:
     return np.concatenate([[c[0] - (mid[0] - c[0])], mid, [c[-1] + (c[-1] - mid[-1])]])
 
 
+def plane_grid(d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One case's plane error on its (rectilinear) grid: distinct x and z
+    centres after merging round-off jitter, and ``grid[z, x]`` = the mean
+    valid ``rel`` of the cells there (the cells either side of the plane share
+    a position); NaN where no valid cell."""
+    x = snap_coordinates(d["x"].to_numpy(float))
+    z = snap_coordinates(d["z"].to_numpy(float))
+    rel = np.where(d["valid"].to_numpy(bool), d["rel"].to_numpy(float), np.nan)
+    cells = pd.DataFrame({"x": x, "z": z, "rel": rel}).groupby(["z", "x"])["rel"].mean()
+    xs, zs = np.sort(np.unique(x)), np.sort(np.unique(z))
+    grid = np.full((zs.size, xs.size), np.nan)
+    zi = np.searchsorted(zs, cells.index.get_level_values("z"))
+    xi = np.searchsorted(xs, cells.index.get_level_values("x"))
+    grid[zi, xi] = cells.to_numpy()
+    return xs, zs, grid
+
+
 def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
     kns = _kns(plane)
     ncol = max(1, len(kns))
@@ -177,10 +196,7 @@ def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
         for col, kn in enumerate(kns):
             ax = axes[row, col]
             d = plane[(plane["kn"] == kn) & (plane["quantity"] == q)]
-            xs, zs = np.sort(d["x"].unique()), np.sort(d["z"].unique())
-            grid = np.full((zs.size, xs.size), np.nan)
-            rel = np.where(d["valid"], d["rel"], np.nan)
-            grid[np.searchsorted(zs, d["z"]), np.searchsorted(xs, d["x"])] = rel
+            xs, zs, grid = plane_grid(d)
             mesh = ax.pcolormesh(_edges(xs), _edges(zs), np.ma.masked_invalid(grid),
                                  cmap=CMAP_ERROR, norm=norm, shading="flat")
             ax.set_aspect("equal")
