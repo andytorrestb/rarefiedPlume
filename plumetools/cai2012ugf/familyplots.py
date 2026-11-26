@@ -92,15 +92,27 @@ def _grid_axes():
     return plt.subplots(2, 2, figsize=(6.5, 5.0), constrained_layout=True)
 
 
+def profile_curves(data: pd.DataFrame, q: str) -> list[tuple[float, str, np.ndarray, np.ndarray]]:
+    """(Kn_e, "sim" | "cai", s, value) per case for one quantity on one line:
+    every case's own (bin-matched) Cai, since the sampling differs per mesh."""
+    out = []
+    for kn in _kns(data):
+        d = data[(data["kn"] == kn) & (data["quantity"] == q) & data["valid"]]
+        s = d["s"].to_numpy(float)
+        out += [(kn, "sim", s, d["sim"].to_numpy(float)),
+                (kn, "cai", s, d["cai"].to_numpy(float))]
+    return out
+
+
 def _profiles(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
     data = lines[lines["line"] == line]
     fig, axes = _grid_axes()
     for ax, q in zip(axes.flat, QUANTITIES):
-        for i, kn in enumerate(_kns(data)):
-            d = data[(data["kn"] == kn) & (data["quantity"] == q) & data["valid"]]
-            ax.plot(d["s"], d["sim"], "-", color=kn_colour(kn))
-            if i == 0:          # Cai's solution does not depend on Kn_e: drawn once
-                ax.plot(d["s"], d["cai"], "--", color="k", zorder=3)
+        for kn, kind, s, y in profile_curves(data, q):
+            if kind == "sim":
+                ax.plot(s, y, "-", color=kn_colour(kn))
+            else:
+                ax.plot(s, y, "--", color=kn_colour(kn), lw=0.8)
         if q == "n" and (data.query("quantity == 'n' and valid")[["sim", "cai"]] > 0).any().any():
             ax.set_yscale("log")
         ax.set_xlabel(_distance_label(line))
@@ -135,14 +147,24 @@ def _errors(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
     return _save(fig, out_dir, f"error_{line}")
 
 
+MIN_TOTAL_POINTS = 5      # a total over fewer valid bins/cells is not plotted
+
+
+def plottable_totals(totals: pd.DataFrame) -> pd.DataFrame:
+    """Totals worth a point in ``total_*``: the area-weighted plane and the
+    lines, with at least MIN_TOTAL_POINTS valid points and a positive RMS."""
+    keep = ((totals["region"] != "plane") | (totals["weighting"] == "area"))
+    keep &= totals["n_valid"] >= MIN_TOTAL_POINTS
+    keep &= np.isfinite(totals["rms_rel"]) & (totals["rms_rel"] > 0)
+    return totals[keep]
+
+
 def _total(totals: pd.DataFrame, q: str, out_dir: Path) -> list[Path]:
     fig, ax = plt.subplots(figsize=(3.4, 2.8), constrained_layout=True)
-    data = totals[totals["quantity"] == q]
-    data = data[(data["region"] != "plane") | (data["weighting"] == "area")]
+    data = plottable_totals(totals[totals["quantity"] == q])
     positive = False
     for region, (label, marker, colour) in REGION_STYLE.items():
         d = data[data["region"] == region].sort_values("kn")
-        d = d[np.isfinite(d["rms_rel"]) & (d["rms_rel"] > 0)]
         if len(d):
             positive = True
             ax.plot(d["kn"], d["rms_rel"], marker=marker, color=colour, label=label,
@@ -152,7 +174,7 @@ def _total(totals: pd.DataFrame, q: str, out_dir: Path) -> list[Path]:
         ax.set_yscale("log")
     ax.set_xlabel(KN_LABEL)
     ax.set_ylabel(RMS_LABEL[q])
-    ax.legend(ncol=2, loc="best")
+    fig.legend(loc="outside right center")
     return _save(fig, out_dir, f"total_{q}")
 
 
@@ -181,17 +203,31 @@ def plane_grid(d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return xs, zs, grid
 
 
+def field_limits(plane: pd.DataFrame) -> dict:
+    """Per quantity: the field map's symmetric colour limit, min(1, 98th
+    percentile |eps|) over valid cells of all cases, and the fraction of those
+    cells beyond it (drawn saturated)."""
+    out = {}
+    for q in QUANTITIES:
+        sub = plane[(plane["quantity"] == q) & plane["valid"]] if len(plane) else plane
+        values = np.abs(sub["rel"].to_numpy(float)) if len(sub) else np.array([])
+        values = values[np.isfinite(values)]
+        limit = max(1e-3, min(1.0, float(np.percentile(values, 98)))) if values.size else 1.0
+        out[q] = {"limit": round(limit, 6),
+                  "saturated_fraction": round(float((values > limit).mean()), 6)
+                  if values.size else 0.0}
+    return out
+
+
 def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
     kns = _kns(plane)
     ncol = max(1, len(kns))
     fig, axes = plt.subplots(len(QUANTITIES), ncol, figsize=(1.7 * ncol + 0.9, 6.8),
                              squeeze=False, sharex=True, sharey=True, constrained_layout=True)
+    limits = field_limits(plane)
     for row, q in enumerate(QUANTITIES):
-        sub = plane[(plane["quantity"] == q) & plane["valid"]] if len(plane) else plane
-        values = np.abs(sub["rel"].to_numpy(float)) if len(sub) else np.array([])
-        values = values[np.isfinite(values)]
-        limit = min(1.0, float(np.percentile(values, 98))) if values.size else 1.0
-        norm = TwoSlopeNorm(vcenter=0.0, vmin=-max(limit, 1e-3), vmax=max(limit, 1e-3))
+        limit = limits[q]["limit"]
+        norm = TwoSlopeNorm(vcenter=0.0, vmin=-limit, vmax=limit)
         mesh = None
         for col, kn in enumerate(kns):
             ax = axes[row, col]
@@ -200,6 +236,7 @@ def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
             mesh = ax.pcolormesh(_edges(xs), _edges(zs), np.ma.masked_invalid(grid),
                                  cmap=CMAP_ERROR, norm=norm, shading="flat")
             ax.set_aspect("equal")
+            ax.set_facecolor("0.8")          # excluded / no data: grey, not "zero error" white
             if row == 0:
                 ax.set_title(rf"{KN_LABEL} $=$ {kn_text(kn)}", fontsize=8)
             if row == len(QUANTITIES) - 1:
@@ -207,7 +244,8 @@ def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
             if col == 0:
                 ax.set_ylabel(r"$z/D$")
         if mesh is not None:
-            fig.colorbar(mesh, ax=axes[row, :].tolist(), label=ERROR_LABEL[q], shrink=0.9)
+            fig.colorbar(mesh, ax=axes[row, :].tolist(), label=ERROR_LABEL[q], shrink=0.9,
+                         extend="both")
     return _save(fig, out_dir, "field_error")
 
 

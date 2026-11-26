@@ -303,3 +303,66 @@ def test_area_weighting_survives_jitter():
     plane = jittered(graded_plane())
     a = family.plane_cell_areas(plane)
     assert a.sum() == pytest.approx(2 * plane_extent_area(graded_plane()), rel=1e-6)
+
+
+# --------------------------------------------------------------------------- #
+# Final review fixes
+# --------------------------------------------------------------------------- #
+
+def test_ray_floor_is_relative_to_the_on_axis_density(tmp_path):
+    plane = uniform_plane()
+    for col in ("n_over_n0_analytical", "n_over_n0"):
+        plane[col] *= 1e-2            # below the absolute 1e-3 floor beyond R/D ~ 3
+    prof = family.line_profile(load_one(tmp_path, plane=plane), "theta80")
+    assert prof["s"].max() > 4.5 and prof["n_valid"].all()
+
+
+def test_dense_cell_over_the_exit_does_not_empty_the_ray(tmp_path):
+    plane = uniform_plane()
+    for col in ("n_over_n0_analytical", "n_over_n0"):
+        plane[col] *= 1e-2
+    core = plane.iloc[[0]].copy()                          # a cell over the exit, on the 80 deg ray
+    core["x_over_D"], core["z_over_D"] = 0.25 * np.cos(np.radians(80)), 0.25 * np.sin(np.radians(80))
+    core["n_over_n0_analytical"], core["n_over_n0"] = 1.0, 1.1
+    plane = pd.concat([plane, core], ignore_index=True)
+    prof = family.line_profile(load_one(tmp_path, plane=plane), "theta80")
+    assert prof["s"].max() > 4.5
+
+
+def test_ray_relative_floor_still_drops_cells_far_below_the_peak(tmp_path):
+    plane = uniform_plane()
+    far = np.hypot(plane["x_over_D"], plane["z_over_D"]) > 4.0
+    plane.loc[far, "n_over_n0_analytical"] *= 1e-6
+    prof = family.line_profile(load_one(tmp_path, plane=plane), "theta40")
+    assert prof["s"].max() < 4.1
+
+
+def test_case_missing_a_column_is_skipped_not_fatal(tmp_path):
+    make_case_dir(tmp_path, "Kn1_np1x", 1.0, plane=uniform_plane(), centreline=line())
+    make_case_dir(tmp_path, "Kn10_np1x", 10.0, plane=uniform_plane().drop(columns=["uR"]),
+                  centreline=line())
+    cases, skipped = family.discover_cases(tmp_path)
+    assert [c.name for c in cases] == ["Kn1_np1x"] and "uR" in skipped["Kn10_np1x"]
+
+
+def test_comparison_yaml_not_a_mapping_is_skipped(tmp_path):
+    make_case_dir(tmp_path, "Kn1_np1x", 1.0, plane=uniform_plane(), centreline=line())
+    (tmp_path / "Kn1_np1x" / "results" / "comparison.yaml").write_text("- just a list\n")
+    cases, skipped = family.discover_cases(tmp_path)
+    assert cases == [] and "Kn1_np1x" in skipped
+
+
+def test_ray_floor_option_reaches_the_far_80_degree_ray(tmp_path):
+    cases_dir = tmp_path / "Cases"
+    plane = uniform_plane()
+    phi = np.degrees(np.arctan2(plane["z_over_D"].abs(), plane["x_over_D"]))
+    off = phi > 60                                       # far off-axis: 1e-5 of the on-axis level
+    plane.loc[off, ["n_over_n0_analytical", "n_over_n0"]] *= 1e-5
+    make_case_dir(cases_dir, "Kn1_np1x", 1.0, plane=plane, centreline=line())
+    for floor, far in (("1e-3", False), ("1e-7", True)):
+        out = tmp_path / f"out{floor}"
+        assert family.main([str(cases_dir), str(out), "--ray-floor", floor]) == 0
+        lines = pd.read_csv(out / "lines.csv").query("line == 'theta80' and quantity == 'n'")
+        assert (len(lines) > 20) is far
+        meta = yaml.safe_load((out / "metadata.yaml").read_text())
+        assert float(meta["exclusions"]["ray_floor_fraction"]) == float(floor)

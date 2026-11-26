@@ -22,6 +22,11 @@ import pandas as pd
 import yaml
 
 REQUIRED = ("comparison.yaml", "centerline_extended.csv", "meridional_plane.csv")
+_Q_COLUMNS = ("n_over_n0", "T_over_T0", "p_over_p0")
+CENTRELINE_REQUIRED = ("x_over_D", "n_cells",
+                       *(c + s for c in (*_Q_COLUMNS, "U_sqrt_beta0") for s in ("", "_analytical")))
+PLANE_REQUIRED = ("x_over_D", "z_over_D", "occupied", "nozzle_lip_zone",
+                  *(c + s for c in (*_Q_COLUMNS, "uR") for s in ("", "_analytical")))
 DEFAULT_SPEED_RATIO = 2.0
 
 
@@ -39,15 +44,24 @@ class FamilyCase:
 def _load_case(case_dir: Path) -> FamilyCase:
     results = case_dir / "results"
     doc = yaml.safe_load((results / "comparison.yaml").read_text(encoding="utf-8")) or {}
+    if not isinstance(doc, dict):
+        raise TypeError("comparison.yaml is not a mapping")
     case = doc.get("case") or {}
+    centreline = pd.read_csv(results / "centerline_extended.csv")
+    plane = pd.read_csv(results / "meridional_plane.csv")
+    for label, frame, needed in (("centerline_extended.csv", centreline, CENTRELINE_REQUIRED),
+                                 ("meridional_plane.csv", plane, PLANE_REQUIRED)):
+        missing = [c for c in needed if c not in frame.columns]
+        if missing:
+            raise KeyError(f"{label} lacks column(s) {', '.join(missing)}")
     return FamilyCase(
         name=str(case.get("name", case_dir.name)),
         kn=float(case["Kn"]),
         time=str(case.get("time", "")),
         status=str((doc.get("production") or {}).get("status", "unknown")),
         speed_ratio=float(case.get("S0", DEFAULT_SPEED_RATIO)),
-        centreline=pd.read_csv(results / "centerline_extended.csv"),
-        plane=pd.read_csv(results / "meridional_plane.csv"),
+        centreline=centreline,
+        plane=plane,
     )
 
 
@@ -64,7 +78,8 @@ def discover_cases(cases_dir: Path) -> tuple[list[FamilyCase], dict[str, str]]:
             continue
         try:
             cases.append(_load_case(case_dir))
-        except (KeyError, ValueError, yaml.YAMLError, pd.errors.ParserError) as exc:
+        except (KeyError, ValueError, TypeError, AttributeError, yaml.YAMLError,
+                pd.errors.ParserError) as exc:
             skipped[case_dir.name] = f"unreadable results: {exc}"
     cases.sort(key=lambda c: -c.kn)
     return cases, skipped
@@ -84,6 +99,11 @@ LINES: dict[str, float | None] = {
 CENTRELINE_COLUMNS = {"n": "n_over_n0", "u": "U_sqrt_beta0", "T": "T_over_T0", "p": "p_over_p0"}
 PLANE_COLUMNS = {"n": "n_over_n0", "u": "uR", "T": "T_over_T0", "p": "p_over_p0"}
 DENSITY_FLOOR = 1e-3          # Cai n/n0 below this is not compared (comparison.yaml)
+#: On a ray the floor is relative: Cai n/n0 at least this fraction of Cai's
+#: on-axis n/n0 at the same distance R (the plume's own density scale there).
+#: Beyond ~40 deg the whole ray lies below the absolute 1e-3 floor, and a peak
+#: taken along the ray is set by cells over the exit on fine meshes.
+RAY_FLOOR_FRACTION = 1e-3
 WEDGE_HALF_WIDTH_DEG = 1.25   # 2.5 deg wedge, as the per-case angular bins
 BIN_D = 0.1                   # ray bin width along R/D
 
@@ -115,11 +135,17 @@ def _centreline_profile(case: FamilyCase) -> pd.DataFrame:
 
 
 def _ray_profile(case: FamilyCase, theta: float, half_width_deg: float,
-                 bin_D: float) -> pd.DataFrame:
+                 bin_D: float, ray_floor: float) -> pd.DataFrame:
     p = case.plane
     x, z = p["x_over_D"].to_numpy(float), p["z_over_D"].to_numpy(float)
     phi = np.degrees(np.arctan2(np.abs(z), x))      # |z|: both half-planes pooled
-    take = plane_valid(p) & (np.abs(phi - theta) <= half_width_deg)
+    take = ((p["occupied"].to_numpy() == 1) & (p["nozzle_lip_zone"].to_numpy() == 0)
+            & (np.abs(phi - theta) <= half_width_deg))
+    cai_n = p["n_over_n0_analytical"].to_numpy(float)
+    axis = case.centreline.sort_values("x_over_D")
+    on_axis = np.interp(np.hypot(x, z), axis["x_over_D"].to_numpy(float),
+                        axis["n_over_n0_analytical"].to_numpy(float))
+    take &= cai_n >= ray_floor * on_axis
     if not take.any():
         return pd.DataFrame(columns=_profile_columns())
     radius = np.hypot(x[take], z[take])
@@ -138,20 +164,21 @@ def _ray_profile(case: FamilyCase, theta: float, half_width_deg: float,
 
 
 def line_profile(case: FamilyCase, line: str, *, half_width_deg: float = WEDGE_HALF_WIDTH_DEG,
-                 bin_D: float = BIN_D) -> pd.DataFrame:
+                 bin_D: float = BIN_D, ray_floor: float = RAY_FLOOR_FRACTION) -> pd.DataFrame:
     """Simulation and Cai along one line: ``s`` (x/D on the centreline, R/D on a
     ray), ``n_cells`` and ``{q}_sim``, ``{q}_cai``, ``{q}_valid`` per quantity.
 
-    A ray takes the valid centre-plane cells within ``half_width_deg`` of its
-    polar angle (both half-planes), binned along R/D; a bin's value is the
-    plain mean of its cells. Bins without cells are absent.
+    A ray takes the occupied, non-lip centre-plane cells within
+    ``half_width_deg`` of its polar angle (both half-planes) whose Cai n/n0 is
+    at least ``ray_floor`` of Cai's on-axis n/n0 at the same R, binned along R/D; a
+    bin's value is the plain mean of its cells. Bins without cells are absent.
     """
     if line not in LINES:
         raise ValueError(f"unknown line {line!r}; one of {sorted(LINES)}")
     theta = LINES[line]
     if theta is None:
         return _centreline_profile(case)
-    return _ray_profile(case, theta, half_width_deg, bin_D)
+    return _ray_profile(case, theta, half_width_deg, bin_D, ray_floor)
 
 
 # --------------------------------------------------------------------------- #
@@ -246,7 +273,8 @@ def _scale(case: FamilyCase, q: str) -> float:
     return case.speed_ratio if q == "u" else 1.0
 
 
-def family_tables(cases: list[FamilyCase]) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def family_tables(cases: list[FamilyCase], *, ray_floor: float = RAY_FLOOR_FRACTION
+                  ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """The three tables every figure is drawn from.
 
     ``lines``: case, kn, line, s, quantity, sim, cai, rel (signed), abs, valid.
@@ -259,7 +287,7 @@ def family_tables(cases: list[FamilyCase]) -> tuple[pd.DataFrame, pd.DataFrame, 
     for case in cases:
         tag = {"case": case.name, "kn": case.kn}
         for line in LINES:
-            prof = line_profile(case, line)
+            prof = line_profile(case, line, ray_floor=ray_floor)
             for q in QUANTITIES:
                 sim = prof[f"{q}_sim"].to_numpy(float)
                 cai = prof[f"{q}_cai"].to_numpy(float)
@@ -296,18 +324,23 @@ DEFAULT_CASES = ROOT / "cases" / "cai2012-unigas" / "Cases"
 DEFAULT_OUT = ROOT / "cases" / "cai2012-unigas" / "results" / "family"
 
 
-def _metadata(cases: list[FamilyCase], skipped: dict[str, str]) -> dict:
+def _metadata(cases: list[FamilyCase], skipped: dict[str, str], field_limits: dict,
+              ray_floor: float = RAY_FLOOR_FRACTION) -> dict:
     figures = {}
     for line in LINES:
         where = "the centreline" if LINES[line] is None else f"the {LINES[line]:g} deg ray"
-        figures[f"profiles_{line}"] = f"n, u, T, p along {where}: USP-DSMC solid, Cai dashed, colour = Kn_e"
+        figures[f"profiles_{line}"] = (f"n, u, T, p along {where}: USP-DSMC solid, Cai dashed "
+                                       "(each case's own bin-matched Cai), colour = Kn_e")
         figures[f"error_{line}"] = f"signed relative error eps_q along {where}, colour = Kn_e"
     for q in QUANTITIES:
         figures[f"total_{q}"] = (f"RMS relative error of {q} vs Kn_e: one curve per line "
-                                 "(bin-weighted) and the plane (area-weighted)")
+                                 "(bin-weighted) and the plane (area-weighted); points with "
+                                 "fewer valid bins/cells than total_figures_min_points omitted "
+                                 "(n_valid in totals.csv)")
     figures["field_error"] = ("signed relative error on the meridional plane; rows n, u, T, p; "
-                              "columns Kn_e; symmetric colour scale per row, "
-                              "limit min(1, 98th percentile |eps|)")
+                              "columns Kn_e; symmetric colour scale per row, limit min(1, 98th "
+                              "percentile |eps|), saturating beyond it (arrows; see "
+                              "field_error_colour_limits); grey = excluded/no data")
     return {
         "generated_by": "python -m plumetools.cai2012ugf.family",
         "statement": ("NON-PRODUCTION: every case is non-production (comparison.yaml); "
@@ -345,7 +378,16 @@ def _metadata(cases: list[FamilyCase], skipped: dict[str, str]) -> dict:
             "plane_totals": ("area-weighted (cell area from neighbour spacing of the centre "
                              "coordinates) in the figures; per-cell also in totals.csv"),
         },
-        "exclusions": {"density_floor_n_over_n0": DENSITY_FLOOR,
+        "field_error_colour_limits": field_limits,
+        "total_figures_min_points": __import__(
+            "plumetools.cai2012ugf.familyplots", fromlist=["x"]).MIN_TOTAL_POINTS,
+        "exclusions": {"density_floor_n_over_n0": f"{DENSITY_FLOOR} (centreline and plane)",
+                       "ray_floor_fraction": ray_floor,
+                       "ray_density_floor": (f"Cai n/n0 >= {ray_floor:g} x Cai's on-axis n/n0 at "
+                                             "the same distance R (from the case's centreline, "
+                                             "interpolated) -- the per-case angular profiles' "
+                                             "convention; at the default 1e-3 the 80 deg ray "
+                                             "lies below it beyond R/D ~ 1 (--ray-floor lowers it)"),
                        "nozzle_lip_zone": "cells within 0.1 D of the nozzle lip (Allcompare.py)",
                        "unoccupied": "cells with no particles"},
         "tables": {"lines.csv": "every line profile point: sim, Cai, signed rel and abs error",
@@ -355,21 +397,23 @@ def _metadata(cases: list[FamilyCase], skipped: dict[str, str]) -> dict:
     }
 
 
-def write_outputs(cases: list[FamilyCase], skipped: dict[str, str], out_dir: Path) -> list[Path]:
+def write_outputs(cases: list[FamilyCase], skipped: dict[str, str], out_dir: Path, *,
+                  ray_floor: float = RAY_FLOOR_FRACTION) -> list[Path]:
     """Tables, metadata and figures into ``out_dir`` (files overwritten by name;
     nothing else in the directory is touched)."""
     from plumetools.cai2012ugf import familyplots
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    lines, totals, plane = family_tables(cases)
+    lines, totals, plane = family_tables(cases, ray_floor=ray_floor)
     paths = [out_dir / "lines.csv", out_dir / "totals.csv", out_dir / "plane_error.csv",
              out_dir / "metadata.yaml"]
     lines.to_csv(paths[0], index=False)
     totals.to_csv(paths[1], index=False)
     plane.to_csv(paths[2], index=False)
+    meta = _metadata(cases, skipped, familyplots.field_limits(plane), ray_floor)
     paths[3].write_text("# GENERATED by python -m plumetools.cai2012ugf.family -- do not edit.\n"
-                        + yaml.safe_dump(_metadata(cases, skipped), sort_keys=False, width=100),
+                        + yaml.safe_dump(meta, sort_keys=False, width=100),
                         encoding="utf-8")
     return paths + familyplots.draw_all(lines, totals, plane, out_dir)
 
@@ -380,6 +424,9 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cases_dir", nargs="?", type=Path, default=DEFAULT_CASES)
     parser.add_argument("out_dir", nargs="?", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--ray-floor", type=float, default=RAY_FLOOR_FRACTION,
+                        help="rays compare cells with Cai n/n0 >= this x Cai's on-axis n/n0 at "
+                             "the same R (default %(default)g, the per-case angular convention)")
     args = parser.parse_args(argv)
     cases, skipped = discover_cases(args.cases_dir)
     for name, reason in skipped.items():
@@ -387,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
     if not cases:
         print(f"family: no finished case under {args.cases_dir}")
         return 1
-    paths = write_outputs(cases, skipped, args.out_dir)
+    paths = write_outputs(cases, skipped, args.out_dir, ray_floor=args.ray_floor)
     print(f"compared {len(cases)} case(s) (Kn_e = "
           f"{', '.join(f'{c.kn:g}' for c in cases)}); wrote {len(paths)} files to {args.out_dir}")
     return 0
