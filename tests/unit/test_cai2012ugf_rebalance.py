@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 
@@ -228,8 +229,10 @@ def test_log_appends_key_values(tmp_path):
 
 
 def run_cli(*args):
+    # Never let the surrounding PBS job's id reach `decide` (it would qstat the real walltime).
+    env = {k: v for k, v in os.environ.items() if k != "PBS_JOBID"}
     return subprocess.run([sys.executable, "-m", "plumetools.cai2012ugf.rebalance", *args],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=env)
 
 
 def test_cli_decide_prints_evalable_lines(tmp_path, monkeypatch):
