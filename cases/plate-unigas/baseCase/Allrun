@@ -9,6 +9,11 @@
 #                                   (the pilot and the smoke test; never production)
 #   ./Allrun --skip-build-check     do not compare the built uniGasFoam with the
 #                                   case's meta.unigas_commit (local runs only)
+#   ./Allrun --rebalance-every HOURS
+#                                   in-run load rebalancing, every HOURS (a decimal
+#                                   is allowed) of the startup leg. Off by default;
+#                                   the environment's REBALANCE_HOURS sets the
+#                                   default, and unset, empty or 0 is off. See below.
 #   ./Allrun --help
 #
 # Legs (spec §6). system/controlDict.startup runs to average_start_s writing once
@@ -27,6 +32,23 @@
 #
 # After the last leg the processors are reconstructed and the fields converted
 # to the dsmcFoam names the analysis reads (plumetools.cai2012ugf.convert).
+#
+# Rebalancing (--rebalance-every HOURS, opt-in). uniGasFoam keeps the split it
+# started with while the particles move. With this on:
+#   * a watcher stops the startup leg every HOURS (it sets stopAt writeNow and
+#     leaves .rebalance-stop), and the leg resumes as another pass of the loop;
+#   * before every resume on the processors' own split,
+#     `python -m plumetools.cai2012ugf.rebalance decide` checks the imbalance,
+#     that the time averages are reset there and the walltime left. On a go:
+#     reconstructPar, measured weights, system/decomposeParDict.rebalance,
+#     decomposePar at that time, the averaging state cleared, and the particle
+#     total checked against the old split's. If decide cannot read the case,
+#     the run carries on on the old split;
+#   * a resume inside the startup leg re-fits writeInterval so the leg still
+#     ends on a write, and a re-decomposition (-np change) uses measured weights.
+# Every decision is appended to rebalance.log. A lost particle, or a re-split
+# step that failed half-way, writes REBALANCE_FAILED, and Allrun refuses to run
+# until a person has checked the case and removed it.
 
 set -uo pipefail
 SELF=${0##*/}
@@ -37,12 +59,14 @@ NP=""
 NP_EXPLICIT=0
 STOP_TRANSITS=""
 BUILD_CHECK=1
+REBALANCE_HOURS=${REBALANCE_HOURS:-}
 while [ $# -gt 0 ]; do
     case "$1" in
         -s|--serial)          NP=1; NP_EXPLICIT=1 ;;
         -np)                  shift; NP=${1:?"-np needs a subdomain count"}; NP_EXPLICIT=1 ;;
         --stop-at-transits)   shift; STOP_TRANSITS=${1:?"--stop-at-transits needs a number"} ;;
         --skip-build-check)   BUILD_CHECK=0 ;;
+        --rebalance-every)    shift; REBALANCE_HOURS=${1?"--rebalance-every needs a number of hours"} ;;
         -h|--help)            awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$SELF"; exit 0 ;;
         *)                    echo "Allrun: unknown option '$1' (try --help)" >&2; exit 2 ;;
     esac
@@ -124,6 +148,156 @@ foam_tool() {
         command -v "$1"
     fi
 }
+
+# --------------------------------------------------------------------------- #
+# rebalancing (--rebalance-every): none of this runs unless REBALANCE_ON=1
+# --------------------------------------------------------------------------- #
+
+REBALANCE_ON=0 WATCH_S="" WATCHER="" REBALANCE_STEP="" REBALANCE_TIMES=""
+REBALANCE=0 REBALANCE_TOTAL="" REBALANCE_IMBALANCE="" REBALANCE_REASON=""
+
+rebalance() { $PYTHON -m plumetools.cai2012ugf.rebalance "$@"; }
+
+# Append key=value fields to rebalance.log; a failure to log never stops the run.
+rebalance_log() {
+    rebalance log . "$@" >/dev/null 2>&1 || echo "    WARNING: could not append to rebalance.log"
+}
+
+# `rebalance decide` at $1 (its options after): sets REBALANCE (0|1),
+# REBALANCE_TOTAL, REBALANCE_IMBALANCE and REBALANCE_REASON. Returns 1 when
+# decide itself failed (a file it cannot read): that is a skip, never an exit.
+rebalance_decide() {
+    local time=$1 out
+    shift
+    REBALANCE=0 REBALANCE_TOTAL="" REBALANCE_IMBALANCE="" REBALANCE_REASON=""
+    if ! out=$(rebalance decide . --time "$time" "$@" 2>log.rebalance.decide); then
+        REBALANCE_REASON="decide failed: $(tail -1 log.rebalance.decide 2>/dev/null)"
+        return 1
+    fi
+    REBALANCE=$(sed -n 's/^REBALANCE=\([01]\)$/\1/p' <<< "$out")
+    REBALANCE_TOTAL=$(sed -n 's/^REBALANCE_TOTAL=\([0-9][0-9]*\)$/\1/p' <<< "$out")
+    REBALANCE_IMBALANCE=$(sed -n 's/^REBALANCE_IMBALANCE=\([^[:space:]]*\)$/\1/p' <<< "$out")
+    REBALANCE_REASON=$(tail -1 log.rebalance.decide)
+    REBALANCE=${REBALANCE:-0}
+    if [ "$REBALANCE" = 1 ] && [ -z "$REBALANCE_TOTAL" ]; then
+        REBALANCE=0 REBALANCE_REASON="decide printed no particle total"
+    fi
+    return 0
+}
+
+# One re-split step through `run`, timed. While a step is in progress
+# REBALANCE_STEP names it, and an exit then writes REBALANCE_FAILED (on_exit).
+rebalance_step() {
+    local name=$1 t0=$SECONDS
+    shift
+    REBALANCE_STEP=$name
+    run "$@"
+    REBALANCE_TIMES="$REBALANCE_TIMES ${name}_s=$((SECONDS - t0))"
+}
+
+# Re-split the processors at $RESUME on the particles measured there.
+#   $1  1: reconstruct $RESUME first (0: the caller already has)
+#   $2  decide's particle total on the old split, which the new one must keep
+#   $3  decide's imbalance on the old split
+resplit() {
+    local reconstruct=$1 before_total=$2 before_imbalance=$3 after_total
+    local source=${OVERRIDE:-system/decomposeParDict}
+    REBALANCE_TIMES=""
+    echo "    rebalance: t = $RESUME: re-splitting $before_total particles on measured weights" \
+         "(imbalance $before_imbalance)"
+    if [ "$reconstruct" -eq 1 ]; then
+        rebalance_step reconstruct reconstructPar.rebalance "$RECONSTRUCT_PAR" -newTimes
+    fi
+    rebalance_step weights rebalance.weights rebalance weights . --time "$RESUME"
+    rebalance_step dict rebalance.dict rebalance dict . --time "$RESUME" --source "$source"
+    rebalance_step decompose decomposePar.rebalance "$DECOMPOSE_PAR" -force -time "$RESUME" \
+        -decomposeParDict system/decomposeParDict.rebalance
+    rebalance_step clear rebalance.clear rebalance clear . --time "$RESUME"
+    rebalance_step total rebalance.total rebalance total . --time "$RESUME"
+    after_total=$(tail -1 log.rebalance.total)
+    if [ "$after_total" != "$before_total" ]; then
+        REBALANCE_STEP=""
+        cat > REBALANCE_FAILED <<EOF
+t = $RESUME: the re-split lost particles: $before_total on the old split, ${after_total:-unreadable}
+on the new one (system/decomposeParDict.rebalance), $(date -u +%FT%TZ).
+processor*/$RESUME hold the NEW split; $RESUME/ in the case directory holds the
+state reconstructed from the old one (log.reconstructPar.rebalance, log.decomposePar.rebalance).
+EOF
+        rebalance_log at="$RESUME" result=failed before_total="$before_total" \
+            after_total="${after_total:-unreadable}" $REBALANCE_TIMES
+        die "$(cat REBALANCE_FAILED)
+       Wrote $PWD/REBALANCE_FAILED; the run will not continue until it is removed."
+    fi
+    REBALANCE_STEP=""
+    rebalance_decide "$RESUME" --min-imbalance 0 --min-walltime 0 || REBALANCE_IMBALANCE=unknown
+    rebalance_log at="$RESUME" result=ok before="$before_imbalance" \
+        after="${REBALANCE_IMBALANCE:-unknown}" total="$after_total" $REBALANCE_TIMES
+    echo "    rebalance: t = $RESUME: re-split done, imbalance $before_imbalance ->" \
+         "${REBALANCE_IMBALANCE:-unknown},$REBALANCE_TIMES"
+}
+
+# The watcher: after $1 s, stop the solver at its next step, with a write, and
+# leave .rebalance-stop. Its sleep runs in the background of the subshell so a
+# TERM (stop_watcher) ends the wait at once; once it has fired it ignores TERM,
+# so the controlDict edit is never cut short.
+start_watcher() {
+    rm -f .rebalance-stop
+    (
+        set +u
+        trap 'kill $! 2>/dev/null; exit 0' TERM
+        sleep "$1" >/dev/null 2>&1 </dev/null &
+        wait $! || exit 0
+        trap '' TERM
+        if foamDictionary system/controlDict -entry stopAt -set writeNow >/dev/null 2>&1; then
+            touch .rebalance-stop
+            echo "    rebalance: $REBALANCE_HOURS h into this pass: stopAt writeNow"
+        else
+            echo "    WARNING: rebalance: the watcher could not set stopAt writeNow; the leg runs on"
+        fi
+    ) &
+    WATCHER=$!
+}
+
+# Stop the watcher and its sleep (a sleeping watcher left behind would edit a
+# later pass's controlDict). bash defers a trap until a foreground child ends,
+# hence the background sleep above and the pkill here.
+stop_watcher() {
+    [ -n "$WATCHER" ] || return 0
+    have pkill && pkill -P "$WATCHER" -x sleep 2>/dev/null
+    kill -TERM "$WATCHER" 2>/dev/null
+    wait "$WATCHER" 2>/dev/null
+    WATCHER=""
+}
+
+on_exit() {
+    stop_watcher
+    if [ -n "$REBALANCE_STEP" ]; then
+        cat > REBALANCE_FAILED <<EOF
+t = $RESUME: the re-split stopped during its '$REBALANCE_STEP' step, $(date -u +%FT%TZ).
+The processor directories may hold a partial split (see the log.* of that step);
+$RESUME/ in the case directory holds the state reconstructed from the old split,
+if the reconstruct step finished.
+EOF
+        rebalance_log at="$RESUME" result=failed step="$REBALANCE_STEP" $REBALANCE_TIMES
+        echo "Allrun: wrote $PWD/REBALANCE_FAILED" >&2
+    fi
+}
+
+if [ -f REBALANCE_FAILED ]; then
+    die "$(cat REBALANCE_FAILED)
+       An earlier rebalance failed (REBALANCE_FAILED, above): remove it after checking the case."
+fi
+
+if [ -n "$REBALANCE_HOURS" ]; then
+    [[ "$REBALANCE_HOURS" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] \
+        || die "--rebalance-every / REBALANCE_HOURS must be a number of hours, got '$REBALANCE_HOURS'"
+    if ! ge 0 "$REBALANCE_HOURS"; then
+        REBALANCE_ON=1
+        WATCH_S=$(awk -v h="$REBALANCE_HOURS" 'BEGIN{printf "%.3f", h * 3600}')
+        have foamDictionary || die "foamDictionary is not on PATH; --rebalance-every needs it"
+        trap on_exit EXIT
+    fi
+fi
 
 # --------------------------------------------------------------------------- #
 # environment
@@ -228,6 +402,17 @@ print('%.12g' % aligned_interval($STOP_AT - ${RESUME:-0}, $(foam_entry writeInte
                 || die "could not set writeInterval in system/controlDict"
         fi
     fi
+    if [ "$REBALANCE_ON" -eq 1 ] && [ "$LEG" = startup ] && [ -n "$RESUME" ]; then
+        # A watcher stop leaves the run off the leg's write grid (startTime +
+        # k writeInterval): re-fit the interval so the leg still ends on a write.
+        END=$(foam_entry endTime system/controlDict)
+        INTERVAL=$($PYTHON -c "from plumetools.cai2012ugf.dictionaries import aligned_interval
+print('%.12g' % aligned_interval($END - $RESUME, $(foam_entry writeInterval system/controlDict)))") \
+            || die "could not fit a write interval to the rest of the startup leg"
+        foamDictionary system/controlDict -entry writeInterval -set "$INTERVAL" >/dev/null 2>&1 \
+            || die "could not set writeInterval in system/controlDict"
+        echo "    rebalance: writeInterval $INTERVAL s, so the startup leg still ends on a write at $END"
+    fi
 
     if [ "$NP" -gt 1 ]; then
         DECOMPOSE_PAR=$(foam_tool decomposePar) || die "'decomposePar' is not on PATH"
@@ -235,12 +420,48 @@ print('%.12g' % aligned_interval($STOP_AT - ${RESUME:-0}, $(foam_entry writeInte
         have mpirun || die "'mpirun' is not on PATH (use --serial for one process)"
         if [ "$DECOMPOSE" = none ]; then
             echo "    processor0..$((NP - 1)) already hold t = $PROC_TIME"
+            if [ "$REBALANCE_ON" -eq 1 ] && [ -n "$RESUME" ]; then
+                rebalance_decide "$RESUME" \
+                    || echo "    WARNING: rebalance: $REBALANCE_REASON; carrying on on the old split"
+                if [ "${REBALANCE:-0}" = 1 ]; then
+                    rebalance_log at="$RESUME" decision=go imbalance="$REBALANCE_IMBALANCE" \
+                        total="$REBALANCE_TOTAL" reason="$REBALANCE_REASON"
+                    resplit 1 "$REBALANCE_TOTAL" "$REBALANCE_IMBALANCE"
+                else
+                    rebalance_log at="$RESUME" decision=skip imbalance="${REBALANCE_IMBALANCE:-unknown}" \
+                        reason="$REBALANCE_REASON"
+                    echo "    rebalance: t = $RESUME: not re-splitting ($REBALANCE_REASON)"
+                fi
+            fi
         elif [ "$DECOMPOSE" = latest ]; then
             if [ "$RECONSTRUCT_FIRST" -eq 1 ]; then
                 run reconstructPar.resume "$RECONSTRUCT_PAR" -newTimes
             fi
-            weights_for "$RESUME"
-            run decomposePar "$DECOMPOSE_PAR" -force -latestTime $DECOMP_ARGS
+            MEASURED=0
+            if [ "$REBALANCE_ON" -eq 1 ]; then
+                # Re-decomposing anyway, so no imbalance or walltime threshold:
+                # only whether the state at $RESUME can be measured and moved.
+                if ! rebalance_decide "$RESUME" --min-imbalance 0 --min-walltime 0; then
+                    echo "    WARNING: rebalance: $REBALANCE_REASON"
+                elif [ "${REBALANCE:-0}" = 1 ] && [ ! -f "$RESUME/lagrangian/uniGas/positions" ]; then
+                    REBALANCE=0 REBALANCE_REASON="no $RESUME/lagrangian/uniGas/positions to measure"
+                fi
+                if [ "${REBALANCE:-0}" = 1 ]; then
+                    MEASURED=1
+                    rebalance_log at="$RESUME" decision=go mode=redecompose \
+                        imbalance="$REBALANCE_IMBALANCE" total="$REBALANCE_TOTAL" reason="$REBALANCE_REASON"
+                else
+                    rebalance_log at="$RESUME" decision=skip mode=redecompose reason="$REBALANCE_REASON"
+                    echo "    rebalance: t = $RESUME: re-decomposing on the expected weights" \
+                         "($REBALANCE_REASON)"
+                fi
+            fi
+            if [ "$MEASURED" -eq 1 ]; then
+                resplit 0 "$REBALANCE_TOTAL" "$REBALANCE_IMBALANCE"
+            else
+                weights_for "$RESUME"
+                run decomposePar "$DECOMPOSE_PAR" -force -latestTime $DECOMP_ARGS
+            fi
         else
             weights_for 0
             run decomposePar "$DECOMPOSE_PAR" -force $DECOMP_ARGS
@@ -259,12 +480,25 @@ print('%.12g' % aligned_interval($STOP_AT - ${RESUME:-0}, $(foam_entry writeInte
         $PYTHON -m plumetools.plateugf mark-restart . --time "$RESUME" --np "$NP" \
             || die "could not mark t = $RESUME for a restart"
     fi
+    STOPPED=0
+    if [ "$REBALANCE_ON" -eq 1 ] && [ "$LEG" = startup ] && [ "$NP" -gt 1 ]; then
+        start_watcher "$WATCH_S"
+    fi
     if [ "$NP" -gt 1 ]; then
         solve mpirun -np "$NP" uniGasFoam -parallel $KEEP $DECOMP_ARGS
     else
         solve uniGasFoam $KEEP
     fi
-    if [ "$CAPPED" -eq 1 ]; then
+    if [ "$REBALANCE_ON" -eq 1 ]; then
+        # The next pass's controlDict copy puts stopAt back.
+        stop_watcher
+        if [ -f .rebalance-stop ]; then
+            STOPPED=1
+            rm -f .rebalance-stop
+            echo "    rebalance: the watcher stopped the $LEG leg; resuming for a re-split check"
+        fi
+    fi
+    if [ "$CAPPED" -eq 1 ] && [ "$STOPPED" -eq 0 ]; then
         # The capped leg ran to its endTime; its last write may sit up to half a
         # step short of the cap, so the cap is not re-tested against the time.
         echo "    the $LEG leg ran to the --stop-at-transits cap"

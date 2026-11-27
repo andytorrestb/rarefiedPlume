@@ -1,0 +1,524 @@
+"""The plate ``Allrun``'s opt-in in-run rebalancing, with stub OpenFOAM tools.
+
+The stubs (one Python script behind every tool name) record their calls and
+write the files the real tools would, just enough for the real
+``plumetools`` steps ``Allrun`` calls (``resume-plan``, ``mark-restart``,
+``rebalance decide/weights/dict/clear/total/log``) to read:
+
+* ``mpirun``/``uniGasFoam`` write one checkpoint on every rank. ``STUB_PLAN``
+  scripts the calls in order, one ``mode:a,b[:nTimeSteps]`` token per call
+  (the last token repeats): ``end`` writes at the controlDict's ``endTime``;
+  ``stop`` first polls ``system/controlDict`` until ``stopAt writeNow`` (the
+  watcher's edit) and writes at start + ``STOP_STEP``. ``a,b`` are the
+  particles per rank; ``nTimeSteps`` (default 0) goes into
+  ``uniform/volFieldsMethod_Ar``. Each call also keeps a copy of the
+  controlDict it ran with.
+* ``reconstructPar`` writes every processor time missing from the case
+  directory, with the summed cloud (``positions`` and ``typeId``).
+* ``decomposePar -force`` replaces ``processor*``; at ``-time T`` it writes
+  ``T`` on every rank, with ``STUB_SPLIT="a b"`` particles (default: the
+  reconstructed total, split evenly) and processor0's averaging files copied
+  in, as the real tool copies ``uniform/``.
+* ``foamDictionary -entry K -set V`` really edits the file.
+* ``qstat`` is absent (and ``PBS_JOBID`` unset), so no walltime is known.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+FAMILY = REPO / "cases" / "plate-unigas"
+ALLRUN = FAMILY / "baseCase" / "Allrun"
+CASE = "Kn100_zD25"
+FOOTER = "\n// " + "*" * 73 + " //\n"
+N_CELLS = 10
+STOP_STEP = 0.001
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("bash") is None,
+    reason="bash on native Windows is WSL's and cannot open a Windows path; "
+           "the suite runs under WSL")
+
+STUB = r'''
+import os, re, shutil, sys, time
+from pathlib import Path
+
+FOOTER = "\n// " + "*" * 73 + " //\n"
+HEAD = "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n"
+STUB_DIR = Path(os.environ["STUB_DIR"])
+tool, args = sys.argv[1], sys.argv[2:]
+with open(STUB_DIR / "calls", "a") as f:
+    f.write(" ".join([tool, *args]) + "\n")
+
+
+def entry(path, key):
+    m = re.search(r"^\s*%s\s+([^;]*);" % key, Path(path).read_text(), re.M)
+    return m.group(1).strip() if m else None
+
+
+def times(base):
+    out = []
+    for p in Path(base).iterdir() if Path(base).is_dir() else ():
+        try:
+            out.append((float(p.name), p.name))
+        except ValueError:
+            pass
+    return [n for _, n in sorted(out)]
+
+
+def name(t):
+    return "%.8g" % t
+
+
+def cloud(base, n, cells=10):
+    d = base / "lagrangian" / "uniGas"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "typeId").write_text(HEAD % ("labelField", "typeId") + "%d{0}\n" % n + FOOTER)
+    lines = "".join("(0.1 0.2 0.3) %d\n" % (i % cells) for i in range(n))
+    (d / "positions").write_text(HEAD % ("Cloud<uniGasParcel>", "positions")
+                                 + "%d\n(\n%s)\n" % (n, lines) + FOOTER)
+
+
+def averages(base, nts):
+    (base / "uniform").mkdir(parents=True, exist_ok=True)
+    (base / "uniform" / "volFieldsMethod_Ar").write_text(
+        "nTimeSteps      %d;\ntimeCounter     %d;\nrhoNMean        3 { 0 };\n" % (nts, nts) + FOOTER)
+
+
+def checkpoint(base, t, n, nts=0):
+    base = Path(base) / t
+    (base / "uniform").mkdir(parents=True, exist_ok=True)
+    (base / "uniform" / "time").write_text("value %s;\ndeltaT 2.74e-06;\n" % t + FOOTER)
+    averages(base, nts)
+    cloud(base, n)
+
+
+def count(path):
+    m = re.search(r"^(\d+)\s*[{(]?", Path(path).read_text().split("}", 1)[1].strip(), re.M)
+    return int(m.group(1))
+
+
+def procs():
+    return sorted((p for p in Path(".").glob("processor*") if re.fullmatch(r"processor\d+", p.name)),
+                  key=lambda p: int(p.name[9:]))
+
+
+if tool in ("mpirun", "uniGasFoam"):
+    counter = STUB_DIR / "solver_calls"
+    n = int(counter.read_text()) if counter.is_file() else 0
+    counter.write_text(str(n + 1))
+    shutil.copy("system/controlDict", STUB_DIR / ("controlDict.%d" % n))
+    plan = os.environ.get("STUB_PLAN", "end:50,50").split()
+    mode, counts, *rest = plan[min(n, len(plan) - 1)].split(":")
+    counts = [int(c) for c in counts.split(",")]
+    nts = int(rest[0]) if rest else 0
+    ranks = procs()
+    previous = times(ranks[0]) if ranks else []
+    start = float(previous[-1]) if previous else 0.0
+    if mode == "stop":
+        waited = 0.0
+        while entry("system/controlDict", "stopAt") != "writeNow":
+            time.sleep(0.05)
+            waited += 0.05
+            if waited > 30:
+                sys.exit("stub solver: the watcher never set stopAt writeNow")
+        t = name(start + float(os.environ["STUB_STOP_STEP"]))
+    else:
+        t = name(float(entry("system/controlDict", "endTime")))
+    for rank, c in zip(ranks, counts):
+        checkpoint(rank, t, c, nts)
+elif tool == "reconstructPar":
+    ranks = procs()
+    for t in times(ranks[0]):
+        if Path(t).exists() or t == "0":
+            continue
+        total = sum(count(r / t / "lagrangian" / "uniGas" / "typeId") for r in ranks)
+        checkpoint(".", t, total)
+        shutil.copy(ranks[0] / t / "uniform" / "volFieldsMethod_Ar", Path(t) / "uniform")
+elif tool == "decomposePar":
+    assert "-force" in args, args
+    dict_path = args[args.index("-decomposeParDict") + 1] if "-decomposeParDict" in args \
+        else "system/decomposeParDict"
+    np_ = int(entry(dict_path, "numberOfSubdomains"))
+    t = args[args.index("-time") + 1] if "-time" in args else None
+    if "-latestTime" in args:
+        t = times(".")[-1]
+    old = procs()
+    for p in old:
+        shutil.rmtree(p)
+    for rank in range(np_):
+        Path("processor%d" % rank).mkdir()
+    if t and t != "0":
+        total = count(Path(t) / "lagrangian" / "uniGas" / "typeId")
+        split = os.environ.get("STUB_SPLIT")
+        counts = [int(c) for c in split.split()] if split else \
+            [total // np_ + (r < total % np_) for r in range(np_)]
+        if len(counts) != np_:
+            sys.exit("stub decomposePar: STUB_SPLIT has %d counts for %d ranks" % (len(counts), np_))
+        for rank, c in enumerate(counts):
+            base = Path("processor%d" % rank) / t
+            (base / "uniform").mkdir(parents=True)
+            shutil.copy(Path(t) / "uniform" / "time", base / "uniform")
+            for f in (Path(t) / "uniform").glob("volFieldsMethod_*"):
+                shutil.copy(f, base / "uniform")
+            cloud(base, c)
+elif tool == "foamDictionary":
+    path, key, value = args[0], args[args.index("-entry") + 1], args[args.index("-set") + 1]
+    key = key.split("/")[-1]
+    text = Path(path).read_text()
+    new, n = re.subn(r"^(\s*%s\s+)[^;]*;" % re.escape(key), lambda m: m.group(1) + value + ";",
+                     text, count=1, flags=re.M)
+    if not n:
+        sys.exit("stub foamDictionary: no %s in %s" % (key, path))
+    tmp = Path(path + ".stub-tmp")
+    tmp.write_text(new)
+    os.replace(tmp, path)
+elif tool == "postProcess":
+    sys.exit("stub postProcess: 0/decompositionWeight should already exist")
+'''
+
+
+def _stub_source() -> str:
+    return STUB
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    """The Smoke ``Kn100_zD25`` case with its dictionaries (no mesh), once per module."""
+    root = tmp_path_factory.mktemp("family")
+    shutil.copy(FAMILY / "study.yaml", root / "study.yaml")
+    shutil.copytree(FAMILY / "baseCase", root / "baseCase")
+    env = _env(None)
+    subprocess.run([sys.executable, "-c",
+                    "import sys; from pathlib import Path; from plumetools.plateugf import generation;"
+                    "generation.stage_smoke(Path(sys.argv[1]))", str(root)],
+                   check=True, env=env, timeout=60)
+    case = root / "Smoke" / CASE
+    subprocess.run([sys.executable, "-m", "plumetools.plateugf", "setup", "."], cwd=case,
+                   check=True, env=env, timeout=60, capture_output=True)
+    return case
+
+
+def _env(bin_dir):
+    env = dict(os.environ)
+    if bin_dir is not None:
+        env["PATH"] = f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH")]))
+    for key in ("FOAM_APPBIN", "FOAM_USER_LIBBIN", "FOAM_SITE_LIBBIN", "FOAM_LIBBIN",
+                "PBS_JOBID", "REBALANCE_HOURS", "STUB_PLAN", "STUB_SPLIT"):
+        env.pop(key, None)
+    for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        env[key] = "1"
+    return env
+
+
+class Case:
+    def __init__(self, directory: Path, stub_dir: Path, env: dict):
+        self.dir, self.stub_dir, self.env = directory, stub_dir, env
+
+    def run(self, *args, timeout=50, **env):
+        full = dict(self.env, **{k: str(v) for k, v in env.items()})
+        result = subprocess.run(["bash", "./Allrun", "--skip-build-check", *args], cwd=self.dir,
+                                capture_output=True, text=True, env=full, timeout=timeout)
+        return result
+
+    @property
+    def calls(self) -> list[str]:
+        path = self.stub_dir / "calls"
+        return path.read_text().splitlines() if path.is_file() else []
+
+    def tools(self, skip=("foamDictionary",)) -> list[str]:
+        return [c for c in self.calls if c.split()[0] not in skip]
+
+    def controldict(self, n: int) -> str:
+        return (self.stub_dir / f"controlDict.{n}").read_text()
+
+    def checkpoint(self, t: str, counts, nts=0):
+        """A complete write at ``t`` on every rank, as the stub solver writes it."""
+        for rank, n in enumerate(counts):
+            base = self.dir / f"processor{rank}" / t
+            (base / "uniform").mkdir(parents=True)
+            (base / "uniform" / "time").write_text(f"value {t};\ndeltaT 2.74e-06;\n" + FOOTER)
+            (base / "uniform" / "volFieldsMethod_Ar").write_text(
+                f"nTimeSteps      {nts};\ntimeCounter     {nts};\nrhoNMean        3 {{ 0 }};\n"
+                + FOOTER)
+            cloud = base / "lagrangian" / "uniGas"
+            cloud.mkdir(parents=True)
+            (cloud / "typeId").write_text(
+                "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class labelField;\n"
+                f"    object typeId;\n}}\n{n}{{0}}\n" + FOOTER)
+            lines = "".join(f"(0.1 0.2 0.3) {i % N_CELLS}\n" for i in range(n))
+            (cloud / "positions").write_text(
+                "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class Cloud<uniGasParcel>;\n"
+                f"    object positions;\n}}\n{n}\n(\n{lines})\n" + FOOTER)
+
+    def log_lines(self) -> list[str]:
+        path = self.dir / "rebalance.log"
+        return path.read_text().splitlines() if path.is_file() else []
+
+
+def foam_value(text: str, key: str) -> str:
+    return re.search(rf"^\s*{key}\s+([^;]*);", text, re.M).group(1).strip()
+
+
+def _make_case(generated: Path, parent: Path, allrun: Path = ALLRUN) -> Case:
+    directory = parent / CASE
+    shutil.copytree(generated, directory)
+    shutil.copy2(allrun, directory / "Allrun")
+    dpd = directory / "system" / "decomposeParDict"
+    dpd.write_text(re.sub(r"^numberOfSubdomains\s+\d+;", "numberOfSubdomains  2;",
+                          dpd.read_text(), flags=re.M))
+    poly = directory / "constant" / "polyMesh"
+    poly.mkdir(parents=True, exist_ok=True)
+    (poly / "owner").write_text(
+        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class labelList;\n"
+        f'    note "nPoints:20  nCells:{N_CELLS}  nFaces:40  nInternalFaces:10";\n'
+        "    object owner;\n}\n0()\n" + FOOTER)
+    (directory / "0").mkdir(exist_ok=True)
+    (directory / "0" / "decompositionWeight").write_text(
+        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class volScalarField;\n"
+        "    object decompositionWeight;\n}\ninternalField uniform 1;\n" + FOOTER)
+
+    stub_dir = parent / "stubs"
+    bin_dir = stub_dir / "bin"
+    bin_dir.mkdir(parents=True)
+    (stub_dir / "stub.py").write_text(_stub_source())
+    for tool in ("mpirun", "uniGasFoam", "decomposePar", "reconstructPar", "foamDictionary",
+                 "postProcess"):
+        stub = bin_dir / tool
+        stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub_dir / "stub.py"}" {tool} "$@"\n')
+        stub.chmod(0o755)
+    python = bin_dir / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    env = _env(bin_dir)
+    env["STUB_DIR"] = str(stub_dir)
+    env["STUB_STOP_STEP"] = str(STOP_STEP)
+    return Case(directory, stub_dir, env)
+
+
+@pytest.fixture
+def case(generated, tmp_path):
+    return _make_case(generated, tmp_path)
+
+
+@pytest.fixture
+def window(case):
+    text = (case.dir / "system" / "controlDict.startup").read_text()
+    sampling = (case.dir / "system" / "controlDict.sampling").read_text()
+    return float(foam_value(text, "endTime")), float(foam_value(sampling, "endTime"))
+
+
+def name(t: float) -> str:
+    return "%.8g" % t
+
+
+# --------------------------------------------------------------------------- #
+# off by default
+# --------------------------------------------------------------------------- #
+
+def test_off_by_default_changes_nothing(case, generated, tmp_path):
+    """Without the option or REBALANCE_HOURS, the run is the one the old Allrun makes."""
+    old = subprocess.run(["git", "show", f"HEAD:{ALLRUN.relative_to(REPO).as_posix()}"],
+                         cwd=REPO, capture_output=True, text=True, check=True).stdout
+    (tmp_path / "Allrun.old").write_text(old)
+    reference = _make_case(generated, tmp_path / "reference", tmp_path / "Allrun.old")
+    for c in (case, reference):
+        c.checkpoint("0.002", (90, 10))       # imbalanced: rebalancing would act on it
+
+    result = case.run()
+    expected = reference.run()
+    assert expected.returncode == 0, expected.stderr
+    assert result.returncode == 0, result.stderr
+    assert case.calls == reference.calls
+    assert (result.stdout.replace(str(case.stub_dir), "STUBS")
+            == expected.stdout.replace(str(reference.stub_dir), "STUBS"))
+    assert [c.split()[0] for c in case.calls] == ["mpirun", "mpirun", "reconstructPar"]
+    assert case.controldict(0) == reference.controldict(0)     # no writeInterval refit
+    assert not (case.dir / "rebalance.log").exists()
+    assert not (case.dir / "system" / "decomposeParDict.rebalance").exists()
+
+
+def test_help_documents_the_option(case):
+    result = subprocess.run(["bash", "./Allrun", "--help"], cwd=case.dir, capture_output=True,
+                            text=True, env=case.env, timeout=20)
+    assert "--rebalance-every HOURS" in result.stdout
+    assert "REBALANCE_HOURS" in result.stdout
+
+
+def test_bad_period_is_refused(case):
+    result = case.run(REBALANCE_HOURS="soon")
+    assert result.returncode != 0
+    assert "'soon'" in result.stderr and "hours" in result.stderr
+    assert case.calls == []
+
+
+# --------------------------------------------------------------------------- #
+# the watcher and the re-split
+# --------------------------------------------------------------------------- #
+
+def test_watcher_stops_startup_leg_and_resplits(case, window):
+    startup_end, _ = window
+    result = case.run(REBALANCE_HOURS="0.0005",          # 1.8 s
+                      STUB_PLAN="stop:90,10 end:50,50", STUB_SPLIT="50 50")
+    assert result.returncode == 0, result.stdout + result.stderr
+    t = name(STOP_STEP)
+    tools = case.tools()
+    assert tools == [
+        "decomposePar -force",
+        "mpirun -np 2 uniGasFoam -parallel",
+        "reconstructPar -newTimes",
+        f"decomposePar -force -time {t} -decomposeParDict system/decomposeParDict.rebalance",
+        "mpirun -np 2 uniGasFoam -parallel",
+        "mpirun -np 2 uniGasFoam -parallel",
+        "reconstructPar -newTimes",
+    ], "\n".join(case.calls)
+    # the watcher's edit, then the per-leg copy put stopAt back
+    assert any(c == "foamDictionary system/controlDict -entry stopAt -set writeNow"
+               for c in case.calls)
+    assert foam_value(case.controldict(1), "stopAt") == "endTime"
+    assert foam_value((case.dir / "system" / "controlDict").read_text(), "stopAt") == "endTime"
+    assert not (case.dir / ".rebalance-stop").exists()
+
+    lines = case.log_lines()
+    go = [line for line in lines if "decision=go" in line]
+    assert len(go) == 1, lines
+    assert f"at={t}" in go[0]
+    done = [line for line in lines if "result=ok" in line]
+    assert len(done) == 1, lines
+    assert "before=0.8" in done[0] and "after=0" in done[0]
+    for step in ("reconstruct_s=", "weights_s=", "dict_s=", "decompose_s=", "clear_s=",
+                 "total_s="):
+        assert step in done[0]
+    # the re-split cleared the copied averages and decomposed on measured weights
+    assert not list(case.dir.glob(f"processor*/{t}/uniform/volFieldsMethod_*"))
+    assert (case.dir / t / "decompositionWeight").is_file()
+    rebalance = (case.dir / "system" / "decomposeParDict.rebalance").read_text()
+    assert "numberOfSubdomains 2;" in rebalance and "scotch" in rebalance
+    assert "rebalance" in result.stdout and "re-split" in result.stdout
+
+
+def test_balanced_resume_skips_resplit(case):
+    case.checkpoint("0.002", (50, 50))
+    result = case.run(REBALANCE_HOURS="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c.split()[0] for c in case.tools()] == ["mpirun", "mpirun", "reconstructPar"]
+    skips = [line for line in case.log_lines() if "decision=skip" in line]
+    assert skips and "at=0.002" in skips[0] and "imbalance" in skips[0]
+    assert "decision=go" not in "\n".join(case.log_lines())
+
+
+def test_sampling_resume_with_live_averages_skips(case, window):
+    startup_end, sampling_end = window
+    t = name((startup_end + sampling_end) / 2)
+    case.checkpoint(t, (90, 10), nts=40)
+    result = case.run(REBALANCE_HOURS="1", STUB_PLAN="end:90,10:80")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not any(c.startswith("decomposePar") for c in case.calls)
+    assert [c.split()[0] for c in case.tools()] == ["mpirun", "reconstructPar"]
+    lines = case.log_lines()
+    assert len(lines) == 1 and "decision=skip" in lines[0] and "averages" in lines[0], lines
+
+
+def test_decide_failure_continues_on_the_old_split(case):
+    """An unreadable cloud makes ``decide`` fail: warn, skip, keep running."""
+    case.checkpoint("0.002", (90, 10))
+    typeid = case.dir / "processor1" / "0.002" / "lagrangian" / "uniGas" / "typeId"
+    typeid.write_text(typeid.read_text().replace("format ascii", "format binary"))
+    result = case.run(REBALANCE_HOURS="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c.split()[0] for c in case.tools()] == ["mpirun", "mpirun", "reconstructPar"]
+    assert "WARNING" in result.stdout
+    assert any("decision=skip" in line and "binary" in line for line in case.log_lines())
+
+
+def test_writeinterval_refit_on_startup_resume(case, window):
+    startup_end, _ = window
+    case.checkpoint("0.003", (50, 50))
+    result = case.run(REBALANCE_HOURS="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    interval = float(foam_value(case.controldict(0), "writeInterval"))
+    end = float(foam_value(case.controldict(0), "endTime"))
+    assert end == pytest.approx(startup_end)
+    k = (end - 0.003) / interval
+    assert k == pytest.approx(round(k), abs=1e-6) and round(k) >= 1
+    # the sampling leg is not refitted
+    sampling = (case.dir / "system" / "controlDict.sampling").read_text()
+    assert foam_value(case.controldict(1), "writeInterval") == foam_value(sampling, "writeInterval")
+
+
+def test_watcher_cleaned_up_when_solver_ends_first(case):
+    """A solver that ends before the period leaves no watcher, mark or edit behind."""
+    hours = 0.0101                                     # 36.36 s: longer than the whole run
+    t0 = time.monotonic()
+    result = case.run(REBALANCE_HOURS=str(hours))
+    elapsed = time.monotonic() - t0
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert elapsed < 30, elapsed                       # Allrun did not wait for the sleep
+    assert not (case.dir / ".rebalance-stop").exists()
+    assert not any("stopAt" in c for c in case.calls)
+    leftover = subprocess.run(["pgrep", "-f", "sleep 36.36"], capture_output=True, text=True)
+    assert leftover.stdout.strip() == "", leftover.stdout
+
+
+def test_watcher_stop_in_capped_leg_continues(case):
+    """The capped leg's ``break`` is for the cap, not for a watcher stop."""
+    result = case.run("--stop-at-transits", "0.5", REBALANCE_HOURS="0.0005",
+                      STUB_PLAN="stop:50,50 end:50,50")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [c.split()[0] for c in case.tools()] == ["decomposePar", "mpirun", "mpirun",
+                                                    "reconstructPar"]
+    assert "ran to the --stop-at-transits cap" in result.stdout
+    assert not (case.dir / ".rebalance-stop").exists()
+
+
+def test_lost_particles_write_marker_and_block_reruns(case):
+    result = case.run(REBALANCE_HOURS="0.0005", STUB_PLAN="stop:90,10 end:50,50",
+                      STUB_SPLIT="45 45")
+    assert result.returncode != 0
+    marker = case.dir / "REBALANCE_FAILED"
+    assert marker.is_file()
+    text = marker.read_text()
+    t = name(STOP_STEP)
+    assert "100" in text and "90" in text and t in text
+    assert any("result=failed" in line for line in case.log_lines())
+    assert sum(c.startswith("mpirun") for c in case.calls) == 1   # never ran on the bad split
+
+    before = len(case.calls)
+    again = case.run(REBALANCE_HOURS="0.0005")
+    assert again.returncode != 0
+    assert "remove it after checking" in again.stderr
+    assert "100" in again.stderr
+    assert len(case.calls) == before                                # no tool ran
+
+
+def test_interrupted_resplit_writes_marker(case):
+    """A step that fails mid-way leaves the processors in an unknown state: block reruns."""
+    result = case.run(REBALANCE_HOURS="0.0005", STUB_PLAN="stop:90,10 end:50,50",
+                      STUB_SPLIT="50")               # decomposePar stub crashes on a short split
+    assert result.returncode != 0
+    assert (case.dir / "REBALANCE_FAILED").is_file()
+    assert "decompose" in (case.dir / "REBALANCE_FAILED").read_text()
+    assert sum(c.startswith("mpirun") for c in case.calls) == 1
+
+
+def test_decompose_latest_uses_measured_weights(case):
+    """A -np change re-decomposes; with rebalancing on, on the measured particles."""
+    case.checkpoint("0.002", (90, 10))
+    result = case.run("-np", "3", REBALANCE_HOURS="1", STUB_PLAN="end:40,30,30")
+    assert result.returncode == 0, result.stdout + result.stderr
+    decomposes = [c for c in case.calls if c.startswith("decomposePar")]
+    assert decomposes[0] == ("decomposePar -force -time 0.002 "
+                             "-decomposeParDict system/decomposeParDict.rebalance")
+    rebalance = (case.dir / "system" / "decomposeParDict.rebalance").read_text()
+    assert "numberOfSubdomains 3;" in rebalance
+    assert (case.dir / "0.002" / "decompositionWeight").is_file()
+    assert not list(case.dir.glob("processor*/0.002/uniform/volFieldsMethod_*"))
