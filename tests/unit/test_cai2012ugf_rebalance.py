@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 
 from plumetools.cai2012ugf.rebalance import (
     CLOUD,
     RebalanceError,
+    cell_counts,
+    clear_averages,
+    decide,
+    log,
+    walltime_left,
+    write_measured_weights,
+    write_rebalance_dict,
     imbalance,
     lagrangian_count,
     rank_counts,
@@ -85,3 +95,168 @@ def test_missing_counter_entry_is_not_reset(tmp_path):
     (d / "volFieldsMethod_Ar").write_text(
         HEADER.format(fmt="ascii", cls="dictionary", obj="x") + "nTimeSteps      0;\n")
     assert len(unreset_averages(tmp_path, "0.1")) == 1
+
+
+# ---- measured weights, dict, cleanup, decision, CLI -------------------------
+
+def write_owner(root, n_cells):
+    d = root / "constant" / "polyMesh"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "owner").write_text(
+        HEADER.format(fmt="ascii", cls="labelList", obj="owner").replace(
+            "    object", f'    note        "nPoints:123  nCells:{n_cells}  nFaces:9  nInternalFaces:5";\n    object')
+        + "0\n(\n)\n")
+
+
+def write_positions(root, time, cells):
+    d = root / time / "lagrangian" / CLOUD
+    d.mkdir(parents=True, exist_ok=True)
+    body = "\n".join(f"(0.1 0.2 0.3) {c}" for c in cells)
+    (d / "positions").write_text(
+        HEADER.format(fmt="ascii", cls="Cloud<uniGasParcel>", obj="positions")
+        + f"{len(cells)}\n(\n{body}\n)\n")
+
+
+def make_case(root, per_rank, time="0.1", n_cells=5):
+    """Balanced-or-not case: per_rank particles on each rank, averages reset."""
+    write_owner(root, n_cells)
+    write_positions(root, time, [0] * sum(per_rank))
+    for n, c in enumerate(per_rank):
+        write_rank_typeid(root, n, time, f"{c}{{0}}")
+        write_vol_method(root, n, time, "Ar", 0, 0)
+
+
+def test_cell_counts_from_positions(tmp_path):
+    write_owner(tmp_path, n_cells=5)
+    write_positions(tmp_path, "0.1", cells=[0, 3, 3, 4])
+    assert cell_counts(tmp_path, "0.1").tolist() == [1, 0, 0, 2, 1]
+
+
+def test_weights_are_counts_plus_cell_cost(tmp_path):
+    from plumetools.foamio.volfield import read_internal_field
+    write_owner(tmp_path, n_cells=5)
+    write_positions(tmp_path, "0.1", cells=[0, 3, 3, 4])
+    path = write_measured_weights(tmp_path, "0.1")
+    assert path == tmp_path / "0.1" / "decompositionWeight"
+    assert np.allclose(read_internal_field(path), [2, 1, 1, 3, 2])
+
+
+def test_rebalance_dict_keeps_rank_count(tmp_path):
+    src = tmp_path / "decomposeParDict"
+    src.write_text("numberOfSubdomains 192;\nmethod simple;\ncoeffs { n (4 6 8); }\n")
+    out = write_rebalance_dict(tmp_path, src)
+    assert out == tmp_path / "system" / "decomposeParDict.rebalance"
+    text = out.read_text()
+    assert "numberOfSubdomains 192;" in text and "method scotch;" in text
+    assert "weightField decompositionWeight;" in text and "simple" not in text
+
+
+def test_clear_removes_only_averaging_state(tmp_path):
+    for n in (0, 1):
+        write_vol_method(tmp_path, n, "0.1", "Ar", 5, 5)
+        write_vol_method(tmp_path, n, "0.1", "ArWindow", 5, 5)
+        (tmp_path / f"processor{n}" / "0.1" / "uniform" / "time").write_text("t")
+    write_vol_method(tmp_path, 0, "0.2", "Ar", 5, 5)  # other time untouched
+    top = tmp_path / "0.1" / "uniform"
+    top.mkdir(parents=True)
+    (top / "volFieldsMethod_Ar").write_text("x")
+    (top / "lagrangian").write_text("x")
+    assert clear_averages(tmp_path, "0.1") == 5
+    assert not list(tmp_path.glob("**/0.1/uniform/volFieldsMethod_*"))
+    assert (tmp_path / "processor1" / "0.1" / "uniform" / "time").is_file()
+    assert (top / "lagrangian").is_file()
+    assert (tmp_path / "processor0" / "0.2" / "uniform" / "volFieldsMethod_Ar").is_file()
+
+
+def test_decide_refuses_live_averages_first(tmp_path):
+    make_case(tmp_path, [100, 1, 1, 1])
+    write_vol_method(tmp_path, 1, "0.1", "Ar", 40, 40)
+    d = decide(tmp_path, "0.1", walltime_left_s=10, min_walltime_s=7200)
+    assert d.go is False and "volFieldsMethod_Ar" in d.reason
+
+
+def test_decide_refuses_short_walltime(tmp_path):
+    make_case(tmp_path, [100, 1, 1, 1])
+    d = decide(tmp_path, "0.1", walltime_left_s=3600)
+    assert d.go is False and "walltime" in d.reason.lower()
+
+
+def test_decide_unlimited_walltime_outside_pbs(tmp_path, monkeypatch):
+    monkeypatch.delenv("PBS_JOBID", raising=False)
+    assert walltime_left() is None
+    make_case(tmp_path, [100, 1, 1, 1])
+    d = decide(tmp_path, "0.1", walltime_left_s=None)
+    assert d.go is True and d.total == 103 and d.imbalance > 0.5
+
+
+def test_decide_skips_balanced(tmp_path):
+    make_case(tmp_path, [10, 10, 10, 12])  # imbalance ~0.09
+    d = decide(tmp_path, "0.1", walltime_left_s=None)
+    assert d.go is False and "imbalance" in d.reason
+
+
+def test_decide_refuses_missing_time(tmp_path):
+    make_case(tmp_path, [100, 1])
+    d = decide(tmp_path, "9.9", walltime_left_s=None)
+    assert d.go is False and "processor0/9.9" in d.reason
+
+
+def test_decide_refuses_zero_particles(tmp_path):
+    make_case(tmp_path, [0, 0])
+    d = decide(tmp_path, "0.1", walltime_left_s=None)
+    assert d.go is False and "no particles" in d.reason
+
+
+def test_walltime_left_parses_qstat(tmp_path, monkeypatch):
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    q = fake / "qstat"
+    q.write_text("#!/bin/sh\necho '    Walltime.Remaining = 330040'\n")
+    q.chmod(0o755)
+    monkeypatch.setenv("PBS_JOBID", "1.x")
+    monkeypatch.setenv("PATH", f"{fake}:/usr/bin:/bin")
+    assert walltime_left() == 330040
+    q.write_text("#!/bin/sh\nexit 1\n")
+    assert walltime_left() is None
+
+
+def test_log_appends_key_values(tmp_path):
+    log(tmp_path, event="rebalance", total=5)
+    log(tmp_path, event="again")
+    lines = (tmp_path / "rebalance.log").read_text().splitlines()
+    assert len(lines) == 2 and "event=rebalance total=5" in lines[0]
+
+
+def run_cli(*args):
+    return subprocess.run([sys.executable, "-m", "plumetools.cai2012ugf.rebalance", *args],
+                          capture_output=True, text=True)
+
+
+def test_cli_decide_prints_evalable_lines(tmp_path, monkeypatch):
+    make_case(tmp_path, [100, 1, 1, 1])
+    r = run_cli("decide", str(tmp_path), "--time", "0.1")
+    assert r.returncode == 0
+    kv = dict(line.split("=", 1) for line in r.stdout.splitlines())
+    assert kv["REBALANCE"] == "1" and kv["REBALANCE_TOTAL"] == "103"
+    assert float(kv["REBALANCE_IMBALANCE"]) > 0.5
+    r = run_cli("total", str(tmp_path), "--time", "0.1")
+    assert r.returncode == 0 and r.stdout.strip() == "103"
+
+
+def test_cli_decide_no_go_has_reason_on_stderr(tmp_path):
+    make_case(tmp_path, [10, 10])
+    r = run_cli("decide", str(tmp_path), "--time", "0.1")
+    assert r.returncode == 0 and "REBALANCE=0" in r.stdout and "imbalance" in r.stderr
+
+
+def test_cli_other_steps(tmp_path):
+    write_owner(tmp_path, 5)
+    write_positions(tmp_path, "0.1", [0, 1])
+    write_vol_method(tmp_path, 0, "0.1", "Ar", 1, 1)
+    src = tmp_path / "d"
+    src.write_text("numberOfSubdomains 4;\n")
+    for args in (("weights",), ("dict", "--source", str(src)), ("clear",), ("log", "a=1", "b=2")):
+        r = run_cli(args[0], str(tmp_path), "--time", "0.1", *args[1:])
+        assert r.returncode == 0 and r.stdout.strip(), args
+    assert (tmp_path / "0.1" / "decompositionWeight").is_file()
+    assert "a=1 b=2" in (tmp_path / "rebalance.log").read_text()
