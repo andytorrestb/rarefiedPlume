@@ -41,6 +41,8 @@ CASE = "Kn100_zD25"
 FOOTER = "\n// " + "*" * 73 + " //\n"
 N_CELLS = 10
 STOP_STEP = 0.001
+#: The commit before rebalancing reached this Allrun: the "off" test's reference.
+PRE_REBALANCE = "7b0ab5b"
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("bash") is None,
@@ -327,8 +329,12 @@ def name(t: float) -> str:
 
 def test_off_by_default_changes_nothing(case, generated, tmp_path):
     """Without the option or REBALANCE_HOURS, the run is the one the old Allrun makes."""
-    old = subprocess.run(["git", "show", f"HEAD:{ALLRUN.relative_to(REPO).as_posix()}"],
-                         cwd=REPO, capture_output=True, text=True, check=True).stdout
+    shown = subprocess.run(["git", "show", f"{PRE_REBALANCE}:{ALLRUN.relative_to(REPO).as_posix()}"],
+                           cwd=REPO, capture_output=True, text=True)
+    if shown.returncode != 0:
+        pytest.skip(f"the pre-rebalancing Allrun ({PRE_REBALANCE}) is not reachable here "
+                    f"(shallow clone?): {shown.stderr.strip()}")
+    old = shown.stdout
     (tmp_path / "Allrun.old").write_text(old)
     reference = _make_case(generated, tmp_path / "reference", tmp_path / "Allrun.old")
     for c in (case, reference):
