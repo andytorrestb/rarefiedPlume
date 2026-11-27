@@ -298,3 +298,30 @@ and `baseCase` gain the rebalance dict, so new cases have it from the start.
   the reconstructed time once decomposed is fine, keeping the latest).
 - Choice of test case and fixture layout.
 - Commit granularity.
+
+## Validation results (2026-11-26/27)
+
+**1-node test (job 84623).** A throwaway 48-rank copy of plate Kn0p01_zD25, started on a deliberately poor `simple` split, with the period shortened to 6 min.
+
+| Re-split at t | Particles (equal before and after) | Busiest ÷ mean − 1 | Time |
+|---|---|---|---|
+| 0.00215 | 479,879 | 12.5 → 0.62 | 29 s |
+| 0.00472 | 1,055,134 | 10.4 → 0.29 | 39 s |
+| 0.00729 | 1,629,138 | 6.8 → 0.20 | 45 s |
+| 0.01005 | 2,244,205 | 1.5 → 0.14 | 53 s |
+
+- **Continuity:** the solver carried on without re-initialising: 479,555 particles before the stop, 481,493 one step after.
+- **Speed:** at about 0.5M particles, throughput went from 236k to 1,648k particle-steps/s (about 7×).
+- **Walltime floor:** the < 2 h skip fired as designed.
+- **PBS:** a job script edited after `msub` ran as submitted (PBS runs its own copy).
+
+**Production: Cai Kn0p001 (job 84704, 192 ranks).**
+- **First re-split** at t = 0.022050997: busiest ÷ mean − 1 went from 6.56 to 0.43, with 16,095,553 particles before and after.
+- **Time:** about 36 min (reconstruct 1791 s, decompose 363 s). It was mostly the one-off reconstruct of every older startup write and the NFS deletion of 192 processor directories.
+- **Speed:** step time went from 8.10 s to 2.58 s per 10 steps at the same particle count (about 3.1×).
+
+**Found and fixed along the way (pre-existing):**
+- `foamio/checkpoints.py` refused to resume when a rank's cloud was empty: uniGas then writes only its 8 own fields, with no `positions`.
+- `runSweep.sh` skipped every poll while exactly one job was queued, because `showq` then prints "Total job:".
+
+**Measurement note:** uniGas's own "Maximum imbalance" log line reads about 100% after a split, because it counts under-loaded and empty ranks. The speed-relevant figure is busiest ÷ mean − 1, as logged in `rebalance.log`.
