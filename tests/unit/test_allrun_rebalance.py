@@ -1,4 +1,7 @@
-"""The plate ``Allrun``'s opt-in in-run rebalancing, with stub OpenFOAM tools.
+"""The plate and Cai ``Allrun``s' opt-in in-run rebalancing, with stub OpenFOAM tools.
+
+Every test runs once per family (``[plate]``, ``[cai]``): the two ``Allrun``s
+carry the same rebalancing block, with only the family's CLI names differing.
 
 The stubs (one Python script behind every tool name) record their calls and
 write the files the real tools would, just enough for the real
@@ -21,6 +24,9 @@ write the files the real tools would, just enough for the real
   in, as the real tool copies ``uniform/``.
 * ``foamDictionary -entry K -set V`` really edits the file.
 * ``qstat`` is absent (and ``PBS_JOBID`` unset), so no walltime is known.
+* ``python -m plumetools.cai2012ugf.convert`` and ``... hpc provenance`` (the
+  Cai ``Allrun``'s field conversion and provenance record, which need real
+  fields and a git checkout) are logged to ``python_calls`` and skipped.
 """
 from __future__ import annotations
 
@@ -30,19 +36,34 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-FAMILY = REPO / "cases" / "plate-unigas"
-ALLRUN = FAMILY / "baseCase" / "Allrun"
-CASE = "Kn100_zD25"
 FOOTER = "\n// " + "*" * 73 + " //\n"
 N_CELLS = 10
 STOP_STEP = 0.001
-#: The commit before rebalancing reached this Allrun: the "off" test's reference.
+#: The commit before rebalancing reached either Allrun: the "off" test's reference.
 PRE_REBALANCE = "7b0ab5b"
+
+
+@dataclass(frozen=True)
+class Family:
+    name: str
+    root: Path
+    case: str                   # the generated case's directory name
+
+    @property
+    def allrun(self) -> Path:
+        return self.root / "baseCase" / "Allrun"
+
+
+FAMILIES = {
+    "plate": Family("plate", REPO / "cases" / "plate-unigas", "Kn100_zD25"),
+    "cai": Family("cai", REPO / "cases" / "cai2012-unigas", "Kn10_np1x"),
+}
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("bash") is None,
@@ -192,21 +213,40 @@ def _stub_source() -> str:
     return STUB
 
 
-@pytest.fixture(scope="module")
-def generated(tmp_path_factory):
-    """The Smoke ``Kn100_zD25`` case with its dictionaries (no mesh), once per module."""
-    root = tmp_path_factory.mktemp("family")
-    shutil.copy(FAMILY / "study.yaml", root / "study.yaml")
-    shutil.copytree(FAMILY / "baseCase", root / "baseCase")
+def _generate_plate(family: Family, root: Path) -> Path:
+    """The Smoke ``Kn100_zD25`` case with its dictionaries (no mesh)."""
+    shutil.copy(family.root / "study.yaml", root / "study.yaml")
+    shutil.copytree(family.root / "baseCase", root / "baseCase")
     env = _env(None)
     subprocess.run([sys.executable, "-c",
                     "import sys; from pathlib import Path; from plumetools.plateugf import generation;"
                     "generation.stage_smoke(Path(sys.argv[1]))", str(root)],
                    check=True, env=env, timeout=60)
-    case = root / "Smoke" / CASE
+    case = root / "Smoke" / family.case
     subprocess.run([sys.executable, "-m", "plumetools.plateugf", "setup", "."], cwd=case,
                    check=True, env=env, timeout=60, capture_output=True)
     return case
+
+
+def _generate_cai(family: Family, root: Path) -> Path:
+    """The Cai ``baseCase`` (its own ``case.yaml``) with the dictionaries
+    ``Allmesh --dict-only`` writes (no mesh)."""
+    case = root / family.case
+    shutil.copytree(family.root / "baseCase", case)
+    env = _env(None)
+    env["PATH"] = os.pathsep.join([str(Path(sys.executable).parent), env.get("PATH", "")])
+    subprocess.run(["bash", "./Allmesh", "--dict-only"], cwd=case, check=True, env=env,
+                   timeout=60, capture_output=True)
+    return case
+
+
+@pytest.fixture(scope="module", params=sorted(FAMILIES))
+def generated(request, tmp_path_factory):
+    """One small case of the family, with its dictionaries (no mesh), once per module."""
+    family = FAMILIES[request.param]
+    root = tmp_path_factory.mktemp(f"family-{family.name}")
+    make = _generate_plate if family.name == "plate" else _generate_cai
+    return family, make(family, root)
 
 
 def _env(bin_dir):
@@ -223,8 +263,8 @@ def _env(bin_dir):
 
 
 class Case:
-    def __init__(self, directory: Path, stub_dir: Path, env: dict):
-        self.dir, self.stub_dir, self.env = directory, stub_dir, env
+    def __init__(self, family: Family, directory: Path, stub_dir: Path, env: dict):
+        self.family, self.dir, self.stub_dir, self.env = family, directory, stub_dir, env
 
     def run(self, *args, timeout=50, **env):
         full = dict(self.env, **{k: str(v) for k, v in env.items()})
@@ -239,6 +279,12 @@ class Case:
 
     def tools(self, skip=("foamDictionary",)) -> list[str]:
         return [c for c in self.calls if c.split()[0] not in skip]
+
+    @property
+    def python_calls(self) -> list[str]:
+        """The skipped Cai ``convert``/``provenance`` steps, in order."""
+        path = self.stub_dir / "python_calls"
+        return path.read_text().splitlines() if path.is_file() else []
 
     def controldict(self, n: int) -> str:
         return (self.stub_dir / f"controlDict.{n}").read_text()
@@ -271,10 +317,11 @@ def foam_value(text: str, key: str) -> str:
     return re.search(rf"^\s*{key}\s+([^;]*);", text, re.M).group(1).strip()
 
 
-def _make_case(generated: Path, parent: Path, allrun: Path = ALLRUN) -> Case:
-    directory = parent / CASE
-    shutil.copytree(generated, directory)
-    shutil.copy2(allrun, directory / "Allrun")
+def _make_case(generated: tuple[Family, Path], parent: Path, allrun: Path | None = None) -> Case:
+    family, source = generated
+    directory = parent / family.case
+    shutil.copytree(source, directory)
+    shutil.copy2(allrun or family.allrun, directory / "Allrun")
     dpd = directory / "system" / "decomposeParDict"
     dpd.write_text(re.sub(r"^numberOfSubdomains\s+\d+;", "numberOfSubdomains  2;",
                           dpd.read_text(), flags=re.M))
@@ -284,10 +331,12 @@ def _make_case(generated: Path, parent: Path, allrun: Path = ALLRUN) -> Case:
         "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class labelList;\n"
         f'    note "nPoints:20  nCells:{N_CELLS}  nFaces:40  nInternalFaces:10";\n'
         "    object owner;\n}\n0()\n" + FOOTER)
-    (directory / "0").mkdir(exist_ok=True)
-    (directory / "0" / "decompositionWeight").write_text(
-        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class volScalarField;\n"
-        "    object decompositionWeight;\n}\ninternalField uniform 1;\n" + FOOTER)
+    if family.name == "plate":
+        # weights_for's field (the plate Allrun decomposes on expected weights)
+        (directory / "0").mkdir(exist_ok=True)
+        (directory / "0" / "decompositionWeight").write_text(
+            "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class volScalarField;\n"
+            "    object decompositionWeight;\n}\ninternalField uniform 1;\n" + FOOTER)
 
     stub_dir = parent / "stubs"
     bin_dir = stub_dir / "bin"
@@ -299,12 +348,20 @@ def _make_case(generated: Path, parent: Path, allrun: Path = ALLRUN) -> Case:
         stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub_dir / "stub.py"}" {tool} "$@"\n')
         stub.chmod(0o755)
     python = bin_dir / "python"
-    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = -m ]; then\n'
+        '    case "$2 ${3:-}" in\n'
+        '        "plumetools.cai2012ugf.convert "*|"plumetools.cai2012ugf.hpc provenance")\n'
+        f'            echo "python $*" >> "{stub_dir / "python_calls"}"; exit 0 ;;\n'
+        "    esac\n"
+        "fi\n"
+        f'exec "{sys.executable}" "$@"\n')
     python.chmod(0o755)
     env = _env(bin_dir)
     env["STUB_DIR"] = str(stub_dir)
     env["STUB_STOP_STEP"] = str(STOP_STEP)
-    return Case(directory, stub_dir, env)
+    return Case(family, directory, stub_dir, env)
 
 
 @pytest.fixture
@@ -329,7 +386,8 @@ def name(t: float) -> str:
 
 def test_off_by_default_changes_nothing(case, generated, tmp_path):
     """Without the option or REBALANCE_HOURS, the run is the one the old Allrun makes."""
-    shown = subprocess.run(["git", "show", f"{PRE_REBALANCE}:{ALLRUN.relative_to(REPO).as_posix()}"],
+    allrun = case.family.allrun.relative_to(REPO).as_posix()
+    shown = subprocess.run(["git", "show", f"{PRE_REBALANCE}:{allrun}"],
                            cwd=REPO, capture_output=True, text=True)
     if shown.returncode != 0:
         pytest.skip(f"the pre-rebalancing Allrun ({PRE_REBALANCE}) is not reachable here "
@@ -345,6 +403,10 @@ def test_off_by_default_changes_nothing(case, generated, tmp_path):
     assert expected.returncode == 0, expected.stderr
     assert result.returncode == 0, result.stderr
     assert case.calls == reference.calls
+    assert case.python_calls == reference.python_calls
+    if case.family.name == "cai":
+        assert [c.split()[2] for c in case.python_calls] == ["plumetools.cai2012ugf.hpc",
+                                                            "plumetools.cai2012ugf.convert"]
     assert (result.stdout.replace(str(case.stub_dir), "STUBS")
             == expected.stdout.replace(str(reference.stub_dir), "STUBS"))
     assert [c.split()[0] for c in case.calls] == ["mpirun", "mpirun", "reconstructPar"]
