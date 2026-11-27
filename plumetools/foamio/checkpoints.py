@@ -105,7 +105,7 @@ def _is_empty_list(path: Path) -> bool:
 
 
 def _cloud_is_empty(cloud_dir: Path, names) -> bool:
-    return all(_is_empty_list(cloud_dir / n) for n in names)
+    return bool(names) and all(_is_empty_list(cloud_dir / n) for n in names)
 
 
 def _files(directory: Path) -> set:

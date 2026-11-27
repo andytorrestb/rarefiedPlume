@@ -142,6 +142,15 @@ def test_an_empty_rank_cut_off_before_the_end_is_incomplete(tmp_path):
     assert "cut off before the end: lagrangian/uniGas/typeId" in plan.refusal
 
 
+def test_a_cloud_directory_with_no_files_is_incomplete(tmp_path):
+    """A kill between mkdir and the first file is not an empty rank."""
+    case = case_with(tmp_path, 2, [])
+    write_unigas(case / "processor0", "0.1", UNIGAS_ALL, "3\n(\n1\n2\n3\n)\n")
+    write_unigas(case / "processor1", "0.1", (), "")
+    plan = checkpoints.plan_restart(case, 2)
+    assert "processor1: cloud 'uniGas' lacks" in plan.refusal
+
+
 def test_missing_time_state_and_missing_cloud_files_are_incomplete(tmp_path):
     case = case_with(tmp_path, 2, ["0.1"])
     write_time(case / "processor0", "0.2", time_state=False)
