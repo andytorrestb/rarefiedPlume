@@ -227,8 +227,14 @@ class Decision:
 
 
 def decide(case_dir: Path, time: str, *, min_imbalance: float = 0.5,
-           walltime_left_s: float | None, min_walltime_s: float = 7200) -> Decision:
-    """Whether to rebalance at ``time``; the first failing check is the reason."""
+           walltime_left_s: float | None, min_walltime_s: float = 7200,
+           pbs_job: bool = False) -> Decision:
+    """Whether to rebalance at ``time``; the first failing check is the reason.
+
+    ``walltime_left_s`` None skips the walltime floor. Inside a PBS job
+    (``pbs_job``) that means qstat could not tell, and the imbalance reasons
+    then say ``walltime unknown`` so rebalance.log shows the floor was skipped.
+    """
     case_dir = Path(case_dir)
     if not (case_dir / "processor0" / time).is_dir():
         return Decision(False, f"no processor0/{time} in {case_dir}", 0.0, 0)
@@ -245,9 +251,12 @@ def decide(case_dir: Path, time: str, *, min_imbalance: float = 0.5,
     if walltime_left_s is not None and walltime_left_s < min_walltime_s:
         return Decision(False, f"walltime left {walltime_left_s:.0f} s < {min_walltime_s:.0f} s",
                         imb, total)
+    note = ""
+    if walltime_left_s is None and pbs_job and min_walltime_s > 0:
+        note = f" (walltime unknown: qstat gave none, {min_walltime_s:.0f} s floor not checked)"
     if imb < min_imbalance:
-        return Decision(False, f"imbalance {imb:.3g} < {min_imbalance:.3g}", imb, total)
-    return Decision(True, f"imbalance {imb:.3g} >= {min_imbalance:.3g}", imb, total)
+        return Decision(False, f"imbalance {imb:.3g} < {min_imbalance:.3g}{note}", imb, total)
+    return Decision(True, f"imbalance {imb:.3g} >= {min_imbalance:.3g}{note}", imb, total)
 
 
 def log(case_dir: Path, **fields) -> None:
@@ -277,7 +286,8 @@ def main(argv=None) -> int:
     try:
         if args.step == "decide":
             d = decide(args.case_dir, args.time, min_imbalance=args.min_imbalance,
-                       walltime_left_s=walltime_left(), min_walltime_s=args.min_walltime)
+                       walltime_left_s=walltime_left(), min_walltime_s=args.min_walltime,
+                       pbs_job=bool(os.environ.get("PBS_JOBID")))
             print(f"REBALANCE={1 if d.go else 0}")
             print(f"REBALANCE_TOTAL={d.total}")
             print(f"REBALANCE_IMBALANCE={d.imbalance:.4g}")

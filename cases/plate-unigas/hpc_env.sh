@@ -31,6 +31,9 @@ export NOZZLEPLUME_POSITION_TOLERANCE=0.15
 OMPI_MCA_mca_base_env_list="PATH;LD_LIBRARY_PATH;$(env | sed -n 's/^\(WM_[A-Za-z0-9_]*\|FOAM_[A-Za-z0-9_]*\|MPI_[A-Za-z0-9_]*\)=.*/\1/p' | sort -u | paste -sd';')"
 export OMPI_MCA_mca_base_env_list
 
-# In-run load rebalancing period in hours (see Allrun --help). Empty turns it off:
-#     REBALANCE_HOURS= msub runCase.sh
+# In-run load rebalancing period in hours (see Allrun --help). msub does not pass
+# the submitter's environment to the job, so `REBALANCE_HOURS= msub ...` does
+# NOT turn it off. To run a case without rebalancing, either
+#     touch <case>/NO_REBALANCE          (Allrun then ignores REBALANCE_HOURS)
+# or set REBALANCE_HOURS (empty or 0) inside the job, after this file is sourced.
 export REBALANCE_HOURS=${REBALANCE_HOURS-24}

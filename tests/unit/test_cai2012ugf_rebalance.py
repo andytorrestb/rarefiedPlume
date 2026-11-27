@@ -263,3 +263,33 @@ def test_cli_other_steps(tmp_path):
         assert r.returncode == 0 and r.stdout.strip(), args
     assert (tmp_path / "0.1" / "decompositionWeight").is_file()
     assert "a=1 b=2" in (tmp_path / "rebalance.log").read_text()
+
+
+def test_decide_notes_unknown_walltime_inside_pbs(tmp_path):
+    """In a PBS job with no readable walltime the floor is skipped, and the reason says so."""
+    make_case(tmp_path, [100, 1, 1, 1])
+    d = decide(tmp_path, "0.1", walltime_left_s=None, pbs_job=True)
+    assert d.go is True and "walltime unknown" in d.reason
+    d = decide(tmp_path, "0.1", walltime_left_s=None, pbs_job=False)
+    assert d.go is True and "walltime" not in d.reason
+    d = decide(tmp_path, "0.1", walltime_left_s=None, pbs_job=True, min_walltime_s=0)
+    assert "walltime" not in d.reason                   # no floor asked for: nothing skipped
+    balanced = tmp_path / "balanced"
+    make_case(balanced, [10, 10])
+    d = decide(balanced, "0.1", walltime_left_s=None, pbs_job=True)
+    assert d.go is False and "imbalance" in d.reason and "walltime unknown" in d.reason
+
+
+def test_cli_decide_with_failing_qstat_logs_unknown_walltime(tmp_path):
+    make_case(tmp_path, [100, 1, 1, 1])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "qstat").write_text("#!/bin/sh\necho 'qstat: cannot connect' >&2\nexit 1\n")
+    (bin_dir / "qstat").chmod(0o755)
+    env = {**os.environ, "PBS_JOBID": "999.test",
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    r = subprocess.run([sys.executable, "-m", "plumetools.cai2012ugf.rebalance", "decide",
+                        str(tmp_path), "--time", "0.1"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "REBALANCE=1" in r.stdout
+    assert "walltime unknown" in r.stderr.strip().splitlines()[-1]

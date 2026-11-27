@@ -13,7 +13,9 @@
 #                                   in-run load rebalancing, every HOURS (a decimal
 #                                   is allowed) of the startup leg. Off by default;
 #                                   the environment's REBALANCE_HOURS sets the
-#                                   default, and unset, empty or 0 is off. See below.
+#                                   default, and unset, empty or 0 is off; a file
+#                                   NO_REBALANCE in the case directory turns it off
+#                                   whatever either says. See below.
 #   ./Allrun --help
 #
 # Legs (spec §6). system/controlDict.startup runs to average_start_s writing once
@@ -229,9 +231,20 @@ EOF
        Wrote $PWD/REBALANCE_FAILED; the run will not continue until it is removed."
     fi
     REBALANCE_STEP=""
+    # Every re-split leaves a reconstructed cloud in the case directory; keep only
+    # this one. The previous re-split's time is the last result=ok in rebalance.log;
+    # only its case-directory lagrangian/ goes, never a processor directory's.
+    local previous pruned=""
+    previous=$(sed -n 's/^.* at=\([^ ]*\) result=ok .*$/\1/p' rebalance.log 2>/dev/null | tail -1)
+    if [[ "$previous" =~ ^[0-9][0-9.eE+-]*$ ]] && [ "$previous" != "$RESUME" ] \
+       && [ -d "$previous/lagrangian" ]; then
+        rm -rf -- "./$previous/lagrangian" && pruned="$previous/lagrangian"
+        echo "    rebalance: removed the previous re-split's reconstructed cloud, $previous/lagrangian"
+    fi
     rebalance_decide "$RESUME" --min-imbalance 0 --min-walltime 0 || REBALANCE_IMBALANCE=unknown
     rebalance_log at="$RESUME" result=ok before="$before_imbalance" \
-        after="${REBALANCE_IMBALANCE:-unknown}" total="$after_total" $REBALANCE_TIMES
+        after="${REBALANCE_IMBALANCE:-unknown}" total="$after_total" ${pruned:+pruned=$pruned} \
+        $REBALANCE_TIMES
     echo "    rebalance: t = $RESUME: re-split done, imbalance $before_imbalance ->" \
          "${REBALANCE_IMBALANCE:-unknown},$REBALANCE_TIMES"
 }
@@ -248,7 +261,11 @@ start_watcher() {
         sleep "$1" >/dev/null 2>&1 </dev/null &
         wait $! || exit 0
         trap '' TERM
-        if foamDictionary system/controlDict -entry stopAt -set writeNow >/dev/null 2>&1; then
+        # uniGasFoam re-reads system/controlDict while it runs: never rewrite it
+        # in place (a read mid-write sees a partial dict). Edit a copy, rename it.
+        if cp system/controlDict system/controlDict.watcher \
+           && foamDictionary system/controlDict.watcher -entry stopAt -set writeNow >/dev/null 2>&1 \
+           && mv -f system/controlDict.watcher system/controlDict; then
             touch .rebalance-stop
             echo "    rebalance: $REBALANCE_HOURS h into this pass: stopAt writeNow"
         else
@@ -267,17 +284,37 @@ stop_watcher() {
     kill -TERM "$WATCHER" 2>/dev/null
     wait "$WATCHER" 2>/dev/null
     WATCHER=""
+    rm -f system/controlDict.watcher
 }
 
 on_exit() {
     stop_watcher
     if [ -n "$REBALANCE_STEP" ]; then
-        cat > REBALANCE_FAILED <<EOF
-t = $RESUME: the re-split stopped during its '$REBALANCE_STEP' step, $(date -u +%FT%TZ).
-The processor directories may hold a partial split (see the log.* of that step);
-$RESUME/ in the case directory holds the state reconstructed from the old split,
-if the reconstruct step finished.
+        {
+            echo "t = $RESUME: the re-split stopped during its '$REBALANCE_STEP' step, $(date -u +%FT%TZ)."
+            case "$REBALANCE_STEP" in
+                reconstruct) cat <<EOF
+The old split in processor*/$RESUME is intact. $RESUME/ in the CASE directory may be
+a partial reconstruction (log.reconstructPar.rebalance): delete it (rm -rf $PWD/$RESUME,
+never processor*/$RESUME), or the next reconstructPar -newTimes skips it as done.
+Then remove this file and resubmit.
 EOF
+                    ;;
+                weights|dict) cat <<EOF
+The old split in processor*/$RESUME is intact (decomposePar had not run);
+$RESUME/ in the case directory holds the state reconstructed from it
+(see log.rebalance.$REBALANCE_STEP). Remove this file and resubmit.
+EOF
+                    ;;
+                *) cat <<EOF
+The processor directories may hold a partial or new split (see log.decomposePar.rebalance
+and log.rebalance.$REBALANCE_STEP); $RESUME/ in the case directory holds the complete
+state reconstructed from the old split. Re-decompose $RESUME from it (decomposePar -force
+-time $RESUME) and check the particle total before removing this file.
+EOF
+                    ;;
+            esac
+        } > REBALANCE_FAILED
         rebalance_log at="$RESUME" result=failed step="$REBALANCE_STEP" $REBALANCE_TIMES
         echo "Allrun: wrote $PWD/REBALANCE_FAILED" >&2
     fi
@@ -286,6 +323,14 @@ EOF
 if [ -f REBALANCE_FAILED ]; then
     die "$(cat REBALANCE_FAILED)
        An earlier rebalance failed (REBALANCE_FAILED, above): remove it after checking the case."
+fi
+
+# A NO_REBALANCE file in the case directory turns rebalancing off, whatever
+# REBALANCE_HOURS or --rebalance-every say (msub does not pass the submitter's
+# environment to the job, so that is the per-case switch).
+if [ -n "$REBALANCE_HOURS" ] && [ -f NO_REBALANCE ]; then
+    echo "    rebalance: off (NO_REBALANCE is in the case directory)"
+    REBALANCE_HOURS=""
 fi
 
 if [ -n "$REBALANCE_HOURS" ]; then

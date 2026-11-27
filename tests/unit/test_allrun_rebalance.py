@@ -12,12 +12,13 @@ write the files the real tools would, just enough for the real
   scripts the calls in order, one ``mode:a,b[:nTimeSteps]`` token per call
   (the last token repeats): ``end`` writes at the controlDict's ``endTime``;
   ``stop`` first polls ``system/controlDict`` until ``stopAt writeNow`` (the
-  watcher's edit) and writes at start + ``STOP_STEP``. ``a,b`` are the
+  watcher's edit, made on ``system/controlDict.watcher`` and renamed over it) and writes at start + ``STOP_STEP``. ``a,b`` are the
   particles per rank; ``nTimeSteps`` (default 0) goes into
   ``uniform/volFieldsMethod_Ar``. Each call also keeps a copy of the
   controlDict it ran with.
 * ``reconstructPar`` writes every processor time missing from the case
-  directory, with the summed cloud (``positions`` and ``typeId``).
+  directory, with the summed cloud (``positions`` and ``typeId``). With
+  ``STUB_RECONSTRUCT_FAIL`` set it leaves an empty time directory and fails.
 * ``decomposePar -force`` replaces ``processor*``; at ``-time T`` it writes
   ``T`` on every rank, with ``STUB_SPLIT="a b"`` particles (default: the
   reconstructed total, split evenly) and processor0's averaging files copied
@@ -160,6 +161,9 @@ if tool in ("mpirun", "uniGasFoam"):
         checkpoint(rank, t, c, nts)
 elif tool == "reconstructPar":
     ranks = procs()
+    if os.environ.get("STUB_RECONSTRUCT_FAIL"):
+        Path(times(ranks[0])[-1]).mkdir(exist_ok=True)      # a partial reconstruction
+        sys.exit("stub reconstructPar: failing as asked")
     for t in times(ranks[0]):
         if Path(t).exists() or t == "0":
             continue
@@ -255,7 +259,8 @@ def _env(bin_dir):
         env["PATH"] = f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH")]))
     for key in ("FOAM_APPBIN", "FOAM_USER_LIBBIN", "FOAM_SITE_LIBBIN", "FOAM_LIBBIN",
-                "PBS_JOBID", "REBALANCE_HOURS", "STUB_PLAN", "STUB_SPLIT"):
+                "PBS_JOBID", "REBALANCE_HOURS", "STUB_PLAN", "STUB_SPLIT",
+                "STUB_RECONSTRUCT_FAIL"):
         env.pop(key, None)
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         env[key] = "1"
@@ -415,6 +420,49 @@ def test_off_by_default_changes_nothing(case, generated, tmp_path):
     assert not (case.dir / "system" / "decomposeParDict.rebalance").exists()
 
 
+def test_no_rebalance_file_turns_it_off(case, generated, tmp_path):
+    """NO_REBALANCE in the case directory beats REBALANCE_HOURS: the run is the off run."""
+    reference = _make_case(generated, tmp_path / "reference")
+    for c in (case, reference):
+        c.checkpoint("0.002", (90, 10))       # imbalanced: rebalancing would act on it
+    (case.dir / "NO_REBALANCE").touch()
+
+    result = case.run(REBALANCE_HOURS="0.0005")
+    expected = reference.run()
+    assert expected.returncode == 0, expected.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert case.calls == reference.calls
+    assert [c.split()[0] for c in case.calls] == ["mpirun", "mpirun", "reconstructPar"]
+    assert case.controldict(0) == reference.controldict(0)     # no writeInterval refit
+    assert sum("NO_REBALANCE" in line for line in result.stdout.splitlines()) == 1
+    assert "NO_REBALANCE" not in expected.stdout
+    assert not (case.dir / "rebalance.log").exists()
+    assert not (case.dir / "system" / "decomposeParDict.rebalance").exists()
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_hpc_env_rebalance_default(family, tmp_path):
+    """hpc_env.sh: REBALANCE_HOURS unset -> 24; set empty -> stays empty (off)."""
+    fam = FAMILIES[family]
+    here = tmp_path / fam.root.name
+    here.mkdir()
+    shutil.copy(fam.root / "hpc_env.sh", here / "hpc_env.sh")
+    shared = tmp_path / "cai2012-kn-extension"       # the cluster setup it sources: stubbed
+    shared.mkdir()
+    (shared / "hpc_env.sh").write_text("true\n")
+    script = 'source "$1" >/dev/null || exit 9; printf "[%s]" "${REBALANCE_HOURS-UNSET}"'
+    env = {k: v for k, v in os.environ.items() if k != "REBALANCE_HOURS"}
+    for value, expected in ((None, "[24]"), ("", "[]"), ("6", "[6]")):
+        run_env = dict(env) if value is None else dict(env, REBALANCE_HOURS=value)
+        r = subprocess.run(["bash", "-c", script, "x", str(here / "hpc_env.sh")],
+                           capture_output=True, text=True, env=run_env, timeout=20)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout == expected, (value, r.stdout)
+    text = (fam.root / "hpc_env.sh").read_text()
+    assert "NO_REBALANCE" in text
+    assert "#     REBALANCE_HOURS= msub runCase.sh" not in text     # the old, wrong opt-out
+
+
 def test_help_documents_the_option(case):
     result = subprocess.run(["bash", "./Allrun", "--help"], cwd=case.dir, capture_output=True,
                             text=True, env=case.env, timeout=20)
@@ -449,9 +497,12 @@ def test_watcher_stops_startup_leg_and_resplits(case, window):
         "mpirun -np 2 uniGasFoam -parallel",
         "reconstructPar -newTimes",
     ], "\n".join(case.calls)
-    # the watcher's edit, then the per-leg copy put stopAt back
-    assert any(c == "foamDictionary system/controlDict -entry stopAt -set writeNow"
-               for c in case.calls)
+    # the watcher's edit (on a copy, renamed over the live file), then the
+    # per-leg copy put stopAt back
+    assert "foamDictionary system/controlDict.watcher -entry stopAt -set writeNow" in case.calls
+    assert not any(c.startswith("foamDictionary system/controlDict -entry stopAt")
+                   for c in case.calls)
+    assert not (case.dir / "system" / "controlDict.watcher").exists()
     assert foam_value(case.controldict(1), "stopAt") == "endTime"
     assert foam_value((case.dir / "system" / "controlDict").read_text(), "stopAt") == "endTime"
     assert not (case.dir / ".rebalance-stop").exists()
@@ -575,6 +626,39 @@ def test_interrupted_resplit_writes_marker(case):
     assert result.returncode != 0
     assert (case.dir / "REBALANCE_FAILED").is_file()
     assert "decompose" in (case.dir / "REBALANCE_FAILED").read_text()
+    assert sum(c.startswith("mpirun") for c in case.calls) == 1
+
+
+def test_second_resplit_prunes_the_first_reconstructed_cloud(case):
+    """Only the newest re-split keeps its reconstructed cloud in the case directory."""
+    result = case.run(REBALANCE_HOURS="0.0005",
+                      STUB_PLAN="stop:90,10 stop:90,10 end:50,50")
+    assert result.returncode == 0, result.stdout + result.stderr
+    first, second = name(STOP_STEP), name(2 * STOP_STEP)
+    ok = [line for line in case.log_lines() if "result=ok" in line]
+    assert len(ok) == 2, case.log_lines()
+    assert f"at={first}" in ok[0] and "pruned=" not in ok[0]
+    assert f"at={second}" in ok[1] and f"pruned={first}/lagrangian" in ok[1]
+    assert (case.dir / first).is_dir()                            # only the cloud went
+    assert (case.dir / first / "uniform" / "time").is_file()
+    assert not (case.dir / first / "lagrangian").exists()
+    assert (case.dir / second / "lagrangian" / "uniGas" / "positions").is_file()
+    for rank in (0, 1):                                           # processor dirs untouched
+        assert (case.dir / f"processor{rank}" / second / "lagrangian" / "uniGas").is_dir()
+
+
+def test_reconstruct_failure_marker_says_delete_the_partial_time(case):
+    result = case.run(REBALANCE_HOURS="0.0005", STUB_PLAN="stop:90,10 end:50,50",
+                      STUB_RECONSTRUCT_FAIL="1")
+    assert result.returncode != 0
+    t = name(STOP_STEP)
+    text = (case.dir / "REBALANCE_FAILED").read_text()
+    assert "'reconstruct' step" in text
+    assert "intact" in text and f"rm -rf {case.dir}/{t}" in text
+    assert "-newTimes" in text
+    assert "partial split" not in text and "new split" not in text
+    assert (case.dir / "processor0" / t / "lagrangian").is_dir()  # the old split is there
+    assert any("result=failed" in line and "step=reconstruct" in line for line in case.log_lines())
     assert sum(c.startswith("mpirun") for c in case.calls) == 1
 
 
