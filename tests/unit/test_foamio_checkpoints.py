@@ -96,10 +96,58 @@ def test_a_vanished_cloud_is_incomplete_but_an_empty_subdomain_is_not(tmp_path):
     assert "wrote a 'dsmc' cloud at 0.2 but none at 0.3" in plan.refusal
 
 
+UNIGAS_ALL = ("cellWeight", "ELevel", "ERot", "newParcel", "radialWeight",
+              "typeId", "U", "vibLevel", "coordinates", "origId", "origProcId",
+              "positions")
+UNIGAS_ONLY = UNIGAS_ALL[:8]
+HEADER = "FoamFile\n{\n    format      ascii;\n    object      x;\n}\n\n"
+
+
+def write_unigas(base: Path, name: str, names, body, *, truncate=()):
+    """A time whose cloud is ``uniGas`` holding ``names`` with list ``body``."""
+    write_time(base, name, cloud=())
+    cloud = base / name / "lagrangian" / "uniGas"
+    cloud.mkdir(parents=True)
+    for n in names:
+        (cloud / n).write_text(HEADER + body + ("" if n in truncate else FOOTER))
+
+
+@pytest.mark.parametrize("body", ["0()\n", "0{0}\n"])
+def test_a_rank_with_an_empty_cloud_is_a_complete_checkpoint(tmp_path, body):
+    """uniGasFoam writes only its own fields for a rank holding no particle."""
+    case = case_with(tmp_path, 2, [])
+    write_unigas(case / "processor0", "0.1", UNIGAS_ALL, "3\n(\n1\n2\n3\n)\n")
+    write_unigas(case / "processor1", "0.1", UNIGAS_ONLY, body)
+    assert checkpoints.scan(case).decomposed == (0.1, "0.1")
+    plan = checkpoints.plan_restart(case, 2)
+    assert (plan.resume, plan.refusal) == ("0.1", None)
+
+
+def test_a_rank_with_particles_lacking_positions_is_incomplete(tmp_path):
+    case = case_with(tmp_path, 2, [])
+    full = "3\n(\n1\n2\n3\n)\n"
+    write_unigas(case / "processor0", "0.1", UNIGAS_ALL, full)
+    write_unigas(case / "processor1", "0.1",
+                 [n for n in UNIGAS_ALL if n != "positions"], full)
+    plan = checkpoints.plan_restart(case, 2)
+    assert "processor1: cloud 'uniGas' lacks positions" in plan.refusal
+
+
+def test_an_empty_rank_cut_off_before_the_end_is_incomplete(tmp_path):
+    case = case_with(tmp_path, 2, [])
+    write_unigas(case / "processor0", "0.1", UNIGAS_ALL, "3\n(\n1\n2\n3\n)\n")
+    write_unigas(case / "processor1", "0.1", UNIGAS_ONLY, "0()\n",
+                 truncate=("typeId",))
+    plan = checkpoints.plan_restart(case, 2)
+    assert "cut off before the end: lagrangian/uniGas/typeId" in plan.refusal
+
+
 def test_missing_time_state_and_missing_cloud_files_are_incomplete(tmp_path):
     case = case_with(tmp_path, 2, ["0.1"])
     write_time(case / "processor0", "0.2", time_state=False)
     write_time(case / "processor1", "0.2", cloud=("positions",))
+    (case / "processor1" / "0.2" / "lagrangian" / "dsmc" / "positions").write_text(
+        "1\n(\n(0 0 0) 0\n)\n" + FOOTER)          # holds a parcel: not an empty rank
     refusal = checkpoints.plan_restart(case, 2).refusal
     assert "processor0: no uniform/time" in refusal
     assert "processor1: cloud 'dsmc' lacks U, coordinates, typeId" in refusal

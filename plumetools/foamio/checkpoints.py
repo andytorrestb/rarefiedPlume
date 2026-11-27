@@ -16,7 +16,9 @@ A time ``T`` is complete on a rank when all of these hold:
   OpenFOAM's end divider (``// ***...*** //``), which is written last, so a
   file cut off by a killed job does not;
 * ``T/`` holds every field file any other rank holds at ``T``, and its cloud
-  holds every file any other rank's cloud holds;
+  holds every file any other rank's cloud holds -- unless that rank's cloud
+  is empty (uniGasFoam writes only its own fields, each a zero-length list,
+  for a rank holding no particle);
 * a rank whose previous time carried a cloud carries one at ``T`` too. (A rank
   whose subdomain has never held a parcel legitimately writes none.)
 
@@ -57,6 +59,9 @@ TIME_STATE = Path("uniform") / "time"
 
 _PROCESSOR = re.compile(r"processor(\d+)$")
 
+_HEAD_BYTES = 4096
+_LIST_COUNT = re.compile(r"^\s*(\d+)\s*(?:[{(]|$)")
+
 
 # --------------------------------------------------------------------------- #
 # what one rank wrote at one time
@@ -70,6 +75,37 @@ def _ends_with_divider(path: Path) -> bool:
         size = handle.tell()
         handle.seek(max(0, size - 4 * len(END_DIVIDER)))
         return END_DIVIDER in handle.read()
+
+
+def _is_empty_list(path: Path) -> bool:
+    """Whether a lagrangian field file is a list of length 0 (header read only).
+
+    ``foamio`` cannot import ``cai2012ugf`` (the dependency runs the other way),
+    so this mirrors ``rebalance.lagrangian_count``. Anything unreadable, compressed
+    or without a list length counts as not empty.
+    """
+    if path.suffix == ".gz":
+        return False
+    with open(path, "rb") as handle:
+        head = handle.read(_HEAD_BYTES).decode("ascii", errors="replace")
+    lines = head.splitlines()
+    if any(line.strip() == "FoamFile" for line in lines):
+        closed = False
+        for i, line in enumerate(lines):
+            if line.strip() == "}":
+                lines, closed = lines[i + 1:], True
+                break
+        if not closed:
+            return False
+    for line in lines:
+        match = _LIST_COUNT.match(line)
+        if match:
+            return int(match.group(1)) == 0
+    return False
+
+
+def _cloud_is_empty(cloud_dir: Path, names) -> bool:
+    return all(_is_empty_list(cloud_dir / n) for n in names)
 
 
 def _files(directory: Path) -> set:
@@ -155,7 +191,9 @@ def _newest_complete(ranks: list) -> tuple:
             for cloud in sorted(set(every_cloud) | set(had)):
                 if cloud in write.clouds:
                     short = sorted(every_cloud[cloud] - write.clouds[cloud])
-                    if short:
+                    if short and not _cloud_is_empty(
+                            rank.base / name / "lagrangian" / cloud,
+                            write.clouds[cloud]):
                         problems.append(f"{label}: cloud '{cloud}' lacks "
                                         f"{', '.join(short)}")
                 elif cloud in had:
