@@ -33,6 +33,12 @@ fi
 cd "$PBS_O_WORKDIR"
 [ -f case.yaml ] && [ -f unigas.yaml ] \
     || { printf 'FAILED: %s is not a cai2012-unigas case\n' "$PWD" >&2; exit 1; }
+# A running job holds ./Allrun open, so a newer one is staged as Allrun.next
+# and swapped in here, by the next job, before it runs.
+if [ -f Allrun.next ]; then
+    mv -f Allrun.next Allrun
+    printf '    promoted Allrun.next\n'
+fi
 CASE=${PWD##*/}
 source ../../hpc_env.sh
 

@@ -590,3 +590,29 @@ def test_decompose_latest_uses_measured_weights(case):
     assert "numberOfSubdomains 3;" in rebalance
     assert (case.dir / "0.002" / "decompositionWeight").is_file()
     assert not list(case.dir.glob("processor*/0.002/uniform/volFieldsMethod_*"))
+
+
+@pytest.mark.parametrize("family", sorted(FAMILIES))
+def test_runcase_promotes_allrun_next(family, tmp_path):
+    """A staged Allrun.next replaces Allrun before the job runs it (running jobs hold the old file)."""
+    fam = FAMILIES[family]
+    case_dir = tmp_path / "Cases" / "c1"
+    case_dir.mkdir(parents=True)
+    (case_dir / "case.yaml").write_text("x: 1\n")
+    (case_dir / "unigas.yaml").write_text("x: 1\n")
+    (case_dir / "Allrun").write_text("echo OLD\n")
+    (case_dir / "Allrun.next").write_text("echo NEW\n")
+    shutil.copy(fam.root / "baseCase" / "runCase.sh", case_dir / "runCase.sh")
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    (stub_bin / "python").write_text("#!/bin/bash\nexit 0\n")      # `finished` -> already finished
+    (stub_bin / "python").chmod(0o755)
+    (tmp_path / "hpc_env.sh").write_text('export PATH="%s:$PATH"\n' % stub_bin)
+    result = subprocess.run(
+        ["bash", "runCase.sh"], cwd=case_dir, capture_output=True, text=True, timeout=30,
+        env={**os.environ, "PBS_O_WORKDIR": str(case_dir)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "promoted Allrun.next" in result.stdout
+    assert "NEW" in (case_dir / "output.log").read_text()
+    assert "OLD" not in (case_dir / "output.log").read_text()
+    assert not (case_dir / "Allrun.next").exists()

@@ -7,3 +7,7 @@
 hpc_env_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$hpc_env_here/../cai2012-kn-extension/hpc_env.sh" || return 1
 unset hpc_env_here
+
+# In-run load rebalancing period in hours (see Allrun --help). Empty turns it off:
+#     REBALANCE_HOURS= msub runCase.sh
+export REBALANCE_HOURS=${REBALANCE_HOURS-24}

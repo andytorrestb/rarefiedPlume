@@ -30,3 +30,7 @@ export NOZZLEPLUME_POSITION_TOLERANCE=0.15
 # harmless on one node. Built last, after the OpenFOAM environment is loaded.
 OMPI_MCA_mca_base_env_list="PATH;LD_LIBRARY_PATH;$(env | sed -n 's/^\(WM_[A-Za-z0-9_]*\|FOAM_[A-Za-z0-9_]*\|MPI_[A-Za-z0-9_]*\)=.*/\1/p' | sort -u | paste -sd';')"
 export OMPI_MCA_mca_base_env_list
+
+# In-run load rebalancing period in hours (see Allrun --help). Empty turns it off:
+#     REBALANCE_HOURS= msub runCase.sh
+export REBALANCE_HOURS=${REBALANCE_HOURS-24}
