@@ -2,7 +2,7 @@
 
 Drawn from the tables of :mod:`plumetools.plateugf.family`; labels are symbols
 only (meanings in the run's ``metadata.yaml``). Every figure is PNG (300 dpi)
-and PDF. Two sets of line figures plus four family figures:
+and PDF. Two sets of line figures plus five family figures:
 
     zD<h>_profiles_along_y|z   per stand-off, coloured by Kn_e: sim (solid), Cai (dashed)
     zD<h>_error_along_y|z      per stand-off, coloured by Kn_e: signed relative error
@@ -12,6 +12,8 @@ and PDF. Two sets of line figures plus four family figures:
     total_error_lines          RMS relative error vs Kn_e per line, one curve per stand-off
     total_error_face           area-weighted RMS relative error over the face vs Kn_e
     integrated_ratio           Fx, Q, int|tau| sim/Cai vs Kn_e (whole plate solid, upstream dashed)
+    integrated_error_vs_standoff
+                               signed integrated-load difference from Cai vs stand-off
     moments                    pivot moments sim/Cai and half-plate centres of pressure vs Kn_e
 
 Cases post-processed in a leg other than ``sampling`` are drawn with hollow markers.
@@ -39,6 +41,7 @@ STANDOFF_STYLE = {25: ("#0072B2", "o"), 50: ("#009E73", "s"), 100: ("#D55E00", "
 _UNKNOWN_STANDOFF = ("#7f7f7f", "D")
 VALUE_LABEL = {"p": r"$p/p_{C,0}$", "tau": r"$\tau/\tau_{C,\max}$", "q": r"$q/q_{C,0}$"}
 ERROR_LABEL = {"p": r"$\varepsilon_p$", "tau": r"$\varepsilon_\tau$", "q": r"$\varepsilon_q$"}
+QUANTITY_TITLE = {"p": "Pressure", "tau": "Shear Stress", "q": "Heat Flux"}
 RMS_LABEL = {q: rf"$\langle {ERROR_LABEL[q][1:-1]}^2\rangle^{{1/2}}$" for q in QUANTITIES}
 COORD_LABEL = {"along_y": r"$y/H$", "along_z": r"$z/H$"}
 LINE_TAG = {"along_y": r"$z = 0$", "along_z": r"$y = 0$"}
@@ -65,6 +68,10 @@ def _row_axes(n: int = 3):
 
 def _tag(ax, text: str) -> None:
     ax.text(0.97, 0.95, text, transform=ax.transAxes, ha="right", va="top")
+
+
+def _panel_title(ax, title: str) -> None:
+    ax.set_title(title, fontsize=11, fontweight="bold", pad=5)
 
 
 def _kind_handles() -> tuple:
@@ -124,6 +131,7 @@ def _line_figure(data: pd.DataFrame, line: str, by: str, kind: str, title: str,
             ax.set_ylabel(ERROR_LABEL[q])
         else:
             ax.set_ylabel(VALUE_LABEL[q])
+        _panel_title(ax, QUANTITY_TITLE[q])
         ax.set_xlabel(COORD_LABEL[line])
     _tag(axes[0], f"{title}, {LINE_TAG[line]}")
     entries = [((kn_text(k) if by == "kn" else f"{k:g}"), c, m)
@@ -143,6 +151,7 @@ def _face_error(faces: pd.DataFrame, zd: float, out_dir: Path) -> list[Path]:
         image = None
         for i, kn in enumerate(kns):
             ax, d = axes[i, j], data[data["kn"] == kn]
+            _panel_title(ax, QUANTITY_TITLE[q])
             floored = d[f"{q}_rel"].isna()
             ax.scatter(d["y_over_H"][floored], d["z_over_H"][floored], c="0.8", s=2,
                        marker="s", lw=0, rasterized=True)
@@ -190,6 +199,7 @@ def _total_lines(totals: pd.DataFrame, out_dir: Path) -> list[Path]:
             if len(sub):
                 ax.set_yscale("log")
             ax.set_ylabel(RMS_LABEL[q])
+            _panel_title(ax, QUANTITY_TITLE[q])
             if i == 1:
                 ax.set_xlabel(KN_LABEL)
             if j == 0:
@@ -211,12 +221,23 @@ def _total_face(totals: pd.DataFrame, out_dir: Path) -> list[Path]:
             ax.set_yscale("log")
         ax.set_xlabel(KN_LABEL)
         ax.set_ylabel(RMS_LABEL[q])
+        _panel_title(ax, QUANTITY_TITLE[q])
     _legend(fig, _zd_entries(totals), ZD_LABEL)
     return _save(fig, out_dir, "total_error_face")
 
 
 INTEGRATED_LABEL = {"Fx_N": r"$F_x/F_{x,C}$", "Q_W": r"$Q/Q_C$",
                     "tau_int_N": r"$\int|\tau|\,dA \,/\, \int|\tau_C|\,dA$"}
+INTEGRATED_ERROR_LABEL = {
+    "Fx_N": r"$100\,(F_x/F_{x,C}-1)\,[\%]$",
+    "Q_W": r"$100\,(Q/Q_C-1)\,[\%]$",
+    "tau_int_N": r"$100\,(\int|\tau|\,dA/\int|\tau_C|\,dA-1)\,[\%]$",
+}
+INTEGRATED_ERROR_TITLE = {
+    "Fx_N": "Normal Force",
+    "Q_W": "Heat Transfer",
+    "tau_int_N": "Shear Magnitude",
+}
 
 
 def _integrated(integrated: pd.DataFrame, out_dir: Path) -> list[Path]:
@@ -228,10 +249,40 @@ def _integrated(integrated: pd.DataFrame, out_dir: Path) -> list[Path]:
         ax.set_xscale("log")
         ax.set_xlabel(KN_LABEL)
         ax.set_ylabel(INTEGRATED_LABEL[q])
+        _panel_title(ax, INTEGRATED_ERROR_TITLE[q])
     scopes = (Line2D([], [], color="k", ls="-", label="whole plate"),
               Line2D([], [], color="k", ls="--", label="upstream face"))
     _legend(fig, _zd_entries(integrated), ZD_LABEL, scopes)
     return _save(fig, out_dir, "integrated_ratio")
+
+
+def _integrated_error_vs_standoff(integrated: pd.DataFrame,
+                                  out_dir: Path) -> list[Path]:
+    data = integrated[(integrated["scope"] == "whole")
+                      & (integrated["leg"] == "sampling")].copy()
+    data = data[np.isfinite(data["ratio"].to_numpy(float))]
+    data["error_pct"] = 100.0 * (data["ratio"] - 1.0)
+    kns = sorted(data["kn"].unique())
+    markers = ("o", "s", "^", "D", "v", "P", "X", "<", ">", "d", "h", "*")
+    styles = {kn: (kn_colour(kn), markers[i % len(markers)])
+              for i, kn in enumerate(kns)}
+
+    fig, axes = _row_axes()
+    for ax, q in zip(axes, INTEGRATED_LABEL):
+        quantity = data[data["quantity"] == q]
+        for kn in kns:
+            d = quantity[quantity["kn"] == kn].sort_values("zd")
+            colour, marker = styles[kn]
+            ax.plot(d["zd"], d["error_pct"], "-", color=colour, marker=marker,
+                    ms=2.5)
+        lim = error_limit(quantity["error_pct"].to_numpy(float))
+        ax.axhline(0.0, color="0.5", lw=0.5)
+        ax.set_ylim(-lim, lim)
+        ax.set_xlabel(r"$z_d = H/D_e$")
+        ax.set_ylabel(INTEGRATED_ERROR_LABEL[q])
+        _panel_title(ax, INTEGRATED_ERROR_TITLE[q])
+    _legend(fig, [(kn_text(kn), *styles[kn]) for kn in kns], KN_LABEL)
+    return _save(fig, out_dir, "integrated_error_vs_standoff")
 
 
 def _moment_ratios(moments: pd.DataFrame, item: str) -> pd.DataFrame:
@@ -246,24 +297,30 @@ def _moment_ratios(moments: pd.DataFrame, item: str) -> pd.DataFrame:
 
 def _moments(moments: pd.DataFrame, out_dir: Path) -> list[Path]:
     fig, axes = plt.subplots(2, 2, figsize=(6.5, 4.6), constrained_layout=True, sharex=True)
-    panels = (("wing_root", r"$|M_{\mathrm{root}}|/|M_{\mathrm{root},C}|$"),
-              ("station_cm", r"$|M_{\mathrm{cm}}|/|M_{\mathrm{cm},C}|$"))
-    for ax, (item, label) in zip(axes[0], panels):
+    panels = (("wing_root", r"$|M_{\mathrm{root}}|/|M_{\mathrm{root},C}|$",
+               "Wing-Root Moment"),
+              ("station_cm", r"$|M_{\mathrm{cm}}|/|M_{\mathrm{cm},C}|$",
+               "Center-of-Mass Moment"))
+    for ax, (item, label, title) in zip(axes[0], panels):
         ratios = _moment_ratios(moments, item)
         for zd, d in ratios.groupby("zd"):
             _vs_kn(ax, d, "ratio", *standoff_style(zd))
         ax.axhline(1.0, color="0.5", lw=0.5)
         ax.set_ylabel(label)
+        _panel_title(ax, title)
         if item in set(moments.loc[moments["placeholder"].astype(bool), "item"]):
             ax.text(0.97, 0.05, "placeholder pivot", transform=ax.transAxes, ha="right",
                     va="bottom", color="0.4")
-    for ax, (item, label) in zip(axes[1], (("half_y", r"$y_{cp}/H$"), ("half_z", r"$z_{cp}/H$"))):
+    for ax, (item, label, title) in zip(
+            axes[1], (("half_y", r"$y_{cp}/H$", "y Center of Pressure"),
+                      ("half_z", r"$z_{cp}/H$", "z Center of Pressure"))):
         d = moments[moments["item"] == item]
         for (zd, source), part in d[d["source"].isin(["sim_whole", "cai"])].groupby(["zd", "source"]):
             _vs_kn(ax, part, "s_cp_over_H", *standoff_style(zd),
                    ls="-" if source == "sim_whole" else "--")
         ax.set_ylabel(label)
         ax.set_xlabel(KN_LABEL)
+        _panel_title(ax, title)
     for ax in axes.flat:
         ax.set_xscale("log")
     _legend(fig, _zd_entries(moments), ZD_LABEL, _kind_handles())
@@ -295,5 +352,6 @@ def draw_all(lines: pd.DataFrame, faces: pd.DataFrame, totals: pd.DataFrame,
     paths += _total_lines(totals, out_dir)
     paths += _total_face(totals, out_dir)
     paths += _integrated(integrated, out_dir)
+    paths += _integrated_error_vs_standoff(integrated, out_dir)
     paths += _moments(moments, out_dir)
     return paths
