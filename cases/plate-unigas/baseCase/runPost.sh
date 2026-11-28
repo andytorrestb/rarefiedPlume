@@ -1,14 +1,15 @@
 #PBS -S /bin/bash
-#PBS -q longq
+#PBS -q normalq
 #PBS -l walltime=24:00:00
-#PBS -l nodes=1:ppn=192
+#PBS -l nodes=1:ppn=16
 #PBS -M torresfa@my.erau.edu
 #PBS -m abe
 #PBS -N plate-post
 #
 # Post-process this plate-unigas case once its run has finished: ./Allpost
 # (reconstruct, cell centres and volumes, plate loads, the Cai comparison,
-# slices) into results/. The whole node is requested for its memory.
+# slices) into results/. Serial work on a ~340k-cell mesh: 16 cores are plenty
+# (a whole 192-core node only waits in the queue).
 #
 #     cd Cases/<case> && qsub runPost.sh
 

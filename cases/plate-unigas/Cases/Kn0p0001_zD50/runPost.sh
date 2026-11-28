@@ -1,5 +1,5 @@
 #PBS -S /bin/bash
-#PBS -q longq
+#PBS -q normalq
 #PBS -l walltime=24:00:00
 #PBS -l nodes=1:ppn=192
 #PBS -M torresfa@my.erau.edu
@@ -8,7 +8,7 @@
 #
 # Post-process this plate-unigas case once its run has finished: ./Allpost
 # (reconstruct, cell centres and volumes, plate loads, the Cai comparison,
-# slices) into results/. The whole node is requested for its memory.
+# slices) into results/. 23-34M cells: the whole node is requested for its memory
 #
 #     cd Cases/<case> && qsub runPost.sh
 
