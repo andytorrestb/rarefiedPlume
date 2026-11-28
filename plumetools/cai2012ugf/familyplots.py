@@ -7,6 +7,8 @@ figure is written as PNG (300 dpi) and PDF:
     profiles_<line>   simulation (solid) and Cai (dashed) vs distance, per Kn_e
     error_<line>      signed relative error vs distance, per Kn_e
     total_<q>         RMS relative error vs Kn_e, one curve per line + plane
+    rms_disagreement_vs_kn
+                       area-weighted plane RMS relative error (%) vs Kn_e
     field_error       signed relative error on the meridional plane
 """
 from __future__ import annotations
@@ -34,6 +36,9 @@ STYLE = {
 }
 VALUE_LABEL = {"n": r"$n/n_0$", "u": r"$u\sqrt{\beta_0}$", "T": r"$T/T_0$", "p": r"$p/p_0$"}
 ERROR_LABEL = {q: rf"$\varepsilon_{q}$" for q in QUANTITIES}
+QUANTITY_TITLE = {"n": "Density", "u": "Velocity", "T": "Temperature", "p": "Pressure"}
+FIELD_ROW_LABEL = {"n": "Number density", "u": "Radial velocity",
+                   "T": "Temperature", "p": "Pressure"}
 RMS_LABEL = {q: rf"$\langle \varepsilon_{q}^2 \rangle^{{1/2}}$" for q in QUANTITIES}
 KN_LABEL = r"$\mathrm{Kn}_e$"
 LOG_KN_RANGE = (-4.0, 2.0)          # fixed: a Kn_e keeps its colour as cases are added
@@ -44,6 +49,12 @@ REGION_STYLE = {                    # region -> (label, marker, colour)
     "theta05": (r"$5^\circ$", "s", "C0"), "theta10": (r"$10^\circ$", "^", "C1"),
     "theta20": (r"$20^\circ$", "v", "C2"), "theta40": (r"$40^\circ$", "D", "C3"),
     "theta80": (r"$80^\circ$", "P", "C4"), "plane": ("plane", "*", "C7"),
+}
+TOTAL_SUMMARY_STYLE = {
+    "n": ("Number density", "#0072B2", "o"),
+    "u": ("Radial velocity", "#E69F00", "s"),
+    "T": ("Temperature", "#009E73", "^"),
+    "p": ("Pressure", "#D55E00", "D"),
 }
 
 
@@ -59,6 +70,15 @@ def kn_text(kn: float) -> str:
     if abs(exponent - round(exponent)) < 1e-9:
         return rf"$10^{{{int(round(exponent))}}}$"
     return rf"${kn:g}$"
+
+
+def _field_kn_title(kn: float) -> str:
+    exponent = math.log10(kn)
+    if abs(exponent - round(exponent)) < 1e-9:
+        value = rf"\mathbf{{10}}^{{\mathbf{{{int(round(exponent))}}}}}"
+    else:
+        value = rf"\mathbf{{{kn:g}}}"
+    return rf"$\mathbf{{Kn}}_{{\mathbf{{e}}}} = {value}$"
 
 
 def line_tag(line: str) -> str:
@@ -92,6 +112,10 @@ def _grid_axes():
     return plt.subplots(2, 2, figsize=(6.5, 5.0), constrained_layout=True)
 
 
+def _panel_title(ax, title: str) -> None:
+    ax.set_title(title, fontsize=11, fontweight="bold", pad=5)
+
+
 def profile_curves(data: pd.DataFrame, q: str) -> list[tuple[float, str, np.ndarray, np.ndarray]]:
     """(Kn_e, "sim" | "cai", s, value) per case for one quantity on one line:
     every case's own (bin-matched) Cai, since the sampling differs per mesh."""
@@ -117,6 +141,7 @@ def _profiles(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
             ax.set_yscale("log")
         ax.set_xlabel(_distance_label(line))
         ax.set_ylabel(VALUE_LABEL[q])
+        _panel_title(ax, QUANTITY_TITLE[q])
     axes.flat[0].text(0.97, 0.95, line_tag(line), transform=axes.flat[0].transAxes,
                       ha="right", va="top")
     styles = (Line2D([], [], color="k", ls="-", label="USP–DSMC"),
@@ -141,6 +166,7 @@ def _errors(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
             ax.set_ylim(-limit, limit)
         ax.set_xlabel(_distance_label(line))
         ax.set_ylabel(ERROR_LABEL[q])
+        _panel_title(ax, QUANTITY_TITLE[q])
     axes.flat[0].text(0.97, 0.95, line_tag(line), transform=axes.flat[0].transAxes,
                       ha="right", va="top")
     _kn_legend(fig, _kns(data))
@@ -174,8 +200,34 @@ def _total(totals: pd.DataFrame, q: str, out_dir: Path) -> list[Path]:
         ax.set_yscale("log")
     ax.set_xlabel(KN_LABEL)
     ax.set_ylabel(RMS_LABEL[q])
+    _panel_title(ax, QUANTITY_TITLE[q])
     fig.legend(loc="outside right center")
     return _save(fig, out_dir, f"total_{q}")
+
+
+def _total_summary(totals: pd.DataFrame, out_dir: Path) -> list[Path]:
+    data = totals[(totals["region"] == "plane") & (totals["weighting"] == "area")]
+    data = plottable_totals(data)
+    fig, ax = plt.subplots(figsize=(5.4, 3.8), constrained_layout=True)
+    for q in QUANTITIES:
+        label, colour, marker = TOTAL_SUMMARY_STYLE[q]
+        d = data[data["quantity"] == q].sort_values("kn", ascending=False)
+        if len(d):
+            ax.plot(d["kn"], 100.0 * d["rms_rel"], color=colour, marker=marker,
+                    label=label)
+    ax.set_xscale("log")
+    kns = data["kn"].unique()
+    if len(kns) > 1:
+        ax.set_xlim(float(kns.max()), float(kns.min()))
+    ax.set_ylim(bottom=0.0)
+    ax.set_xlabel("Exit Knudsen number")
+    ax.set_ylabel("Area-weighted RMS relative disagreement (%)")
+    _panel_title(ax, "RMS Relative Disagreement")
+    ax.set_axisbelow(True)
+    ax.grid(True, which="major", color="0.85", lw=0.5)
+    if ax.lines:
+        ax.legend(loc="upper left")
+    return _save(fig, out_dir, "rms_disagreement_vs_kn")
 
 
 def _edges(centres: np.ndarray) -> np.ndarray:
@@ -238,14 +290,14 @@ def _field(plane: pd.DataFrame, out_dir: Path) -> list[Path]:
             ax.set_aspect("equal")
             ax.set_facecolor("0.8")          # excluded / no data: grey, not "zero error" white
             if row == 0:
-                ax.set_title(rf"{KN_LABEL} $=$ {kn_text(kn)}", fontsize=8)
+                ax.set_title(_field_kn_title(kn), fontsize=11, fontweight="bold")
             if row == len(QUANTITIES) - 1:
                 ax.set_xlabel(r"$x/D$")
             if col == 0:
-                ax.set_ylabel(r"$z/D$")
+                ax.set_ylabel(FIELD_ROW_LABEL[q], fontsize=11, fontweight="bold")
         if mesh is not None:
-            fig.colorbar(mesh, ax=axes[row, :].tolist(), label=ERROR_LABEL[q], shrink=0.9,
-                         extend="both")
+            fig.colorbar(mesh, ax=axes[row, :].tolist(), shrink=0.9, extend="both")
+    fig.supylabel(r"$z/D$")
     return _save(fig, out_dir, "field_error")
 
 
@@ -261,5 +313,6 @@ def draw_all(lines: pd.DataFrame, totals: pd.DataFrame, plane: pd.DataFrame,
             paths += _errors(lines, line, out_dir)
         for q in QUANTITIES:
             paths += _total(totals, q, out_dir)
+        paths += _total_summary(totals, out_dir)
         paths += _field(plane, out_dir)
     return paths

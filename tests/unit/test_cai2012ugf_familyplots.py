@@ -9,24 +9,89 @@ from test_cai2012ugf_family import fake_family  # shared fixture builder
 from plumetools.cai2012ugf import family, familyplots
 
 
-def test_draw_all_writes_17_figures_in_both_formats(tmp_path):
+def test_draw_all_writes_18_figures_in_both_formats(tmp_path):
     lines, totals, plane = family.family_tables(fake_family(tmp_path, kns=(100.0, 1.0, 0.01)))
     paths = familyplots.draw_all(lines, totals, plane, tmp_path / "out")
     stems = {p.stem for p in paths}
-    assert len(stems) == 17 and {p.suffix for p in paths} == {".png", ".pdf"}
+    assert len(stems) == 18 and {p.suffix for p in paths} == {".png", ".pdf"}
     assert all(p.is_file() and p.stat().st_size > 0 for p in paths)
-    assert {"profiles_centreline", "error_theta80", "total_T", "field_error"} <= stems
+    assert {"profiles_centreline", "error_theta80", "total_T",
+            "rms_disagreement_vs_kn", "field_error"} <= stems
+
+
+def test_family_subplots_have_bold_quantity_titles(monkeypatch, tmp_path):
+    lines, totals, plane = family.family_tables(
+        fake_family(tmp_path, kns=(100.0, 1.0, 0.01)))
+    figures = {}
+
+    def capture(fig, out_dir, stem):
+        figures[stem] = fig
+        return []
+
+    monkeypatch.setattr(familyplots, "_save", capture)
+    familyplots.draw_all(lines, totals, plane, tmp_path / "out")
+    try:
+        for stem in ("profiles_centreline", "error_centreline"):
+            for ax, quantity in zip(figures[stem].axes, familyplots.QUANTITIES):
+                assert ax.get_title() == familyplots.QUANTITY_TITLE[quantity]
+                assert ax.title.get_fontweight() == "bold"
+                assert ax.title.get_fontsize() >= 11
+
+        for quantity in familyplots.QUANTITIES:
+            ax = figures[f"total_{quantity}"].axes[0]
+            assert ax.get_title() == familyplots.QUANTITY_TITLE[quantity]
+            assert ax.title.get_fontweight() == "bold"
+            assert ax.title.get_fontsize() >= 11
+
+        summary = figures["rms_disagreement_vs_kn"].axes[0]
+        assert summary.get_title() == "RMS Relative Disagreement"
+        assert summary.title.get_fontweight() == "bold"
+        assert summary.get_xscale() == "log"
+        assert summary.get_xlim()[0] > summary.get_xlim()[1]
+        summary_data = totals[(totals["region"] == "plane")
+                              & (totals["weighting"] == "area")]
+        for line, quantity in zip(summary.lines, familyplots.QUANTITIES):
+            expected = summary_data[summary_data["quantity"] == quantity].sort_values(
+                "kn", ascending=False)
+            assert line.get_label() == familyplots.TOTAL_SUMMARY_STYLE[quantity][0]
+            np.testing.assert_allclose(line.get_xdata(), expected["kn"])
+            np.testing.assert_allclose(line.get_ydata(), 100.0 * expected["rms_rel"])
+
+        kns = familyplots._kns(plane)
+        axes = figures["field_error"].axes[:len(familyplots.QUANTITIES) * len(kns)]
+        for i, ax in enumerate(axes):
+            quantity = familyplots.QUANTITIES[i // len(kns)]
+            kn = kns[i % len(kns)]
+            if i // len(kns) == 0:
+                assert ax.get_title() == familyplots._field_kn_title(kn)
+                assert ax.title.get_fontweight() == "bold"
+                assert ax.title.get_fontsize() >= 11
+            else:
+                assert not ax.get_title()
+            if i % len(kns) == 0:
+                assert ax.get_ylabel() == familyplots.FIELD_ROW_LABEL[quantity]
+                assert ax.yaxis.label.get_fontweight() == "bold"
+                assert ax.yaxis.label.get_fontsize() >= 11
+            else:
+                assert not ax.get_ylabel()
+        assert figures["field_error"]._supylabel.get_text() == r"$z/D$"
+        colorbar_axes = figures["field_error"].axes[len(axes):]
+        assert len(colorbar_axes) == len(familyplots.QUANTITIES)
+        assert all(not ax.get_ylabel() for ax in colorbar_axes)
+    finally:
+        for fig in figures.values():
+            familyplots.plt.close(fig)
 
 
 def test_single_case_and_out_of_range_kn_still_draw(tmp_path):
     lines, totals, plane = family.family_tables(fake_family(tmp_path, kns=(1e3,)))
-    assert len(familyplots.draw_all(lines, totals, plane, tmp_path / "out")) == 34
+    assert len(familyplots.draw_all(lines, totals, plane, tmp_path / "out")) == 36
 
 
 def test_empty_ray_still_draws(tmp_path):
     from test_cai2012ugf_family import load_one, uniform_plane
     lines, totals, plane = family.family_tables([load_one(tmp_path, plane=uniform_plane(z_max=0.05))])
-    assert len(familyplots.draw_all(lines, totals, plane, tmp_path / "out")) == 34
+    assert len(familyplots.draw_all(lines, totals, plane, tmp_path / "out")) == 36
 
 
 def test_kn_colour_is_fixed_and_clipped():

@@ -337,6 +337,10 @@ def _metadata(cases: list[FamilyCase], skipped: dict[str, str], field_limits: di
                                  "(bin-weighted) and the plane (area-weighted); points with "
                                  "fewer valid bins/cells than total_figures_min_points omitted "
                                  "(n_valid in totals.csv)")
+    figures["rms_disagreement_vs_kn"] = (
+        "Area-weighted meridional-plane RMS relative disagreement in percent vs exit Kn_e, "
+        "one curve per quantity; epsilon_i = (sim_i - Cai_i) / Cai_i and RMS = "
+        "100 sqrt(sum_i(A_i epsilon_i^2) / sum_i(A_i)) over valid cells")
     figures["field_error"] = ("signed relative error on the meridional plane; rows n, u, T, p; "
                               "all quantities use (Cai - sim)/Cai so Cai underprediction is blue "
                               "and overprediction is red; "
