@@ -25,6 +25,9 @@
 #     on walltime up to MAX_TRIES) -> needpost -> post (runPost.sh) -> done;
 #     terminal failures: meshfailed, failed, postfailed. Queue, nodes and
 #     walltime come from each script's #PBS lines.
+#   extras (sweep/extra/<name>.job, one line "<dir> <msub args...>") go BEFORE
+#   both families: submitted once when a slot is free, renamed <name>.job.<id>:
+#     echo "$PWD/.. syncResults.sh" > sweep/extra/sync.job
 # Exits when neither family has anything left.
 #
 # Safe to restart: state lives in sweep/; a re-run picks up where it stopped.
@@ -278,11 +281,39 @@ plate_pass() {
     for c in "${PLATE_CASES[@]}"; do plate_step "$c"; done
 }
 
+# ---- one-off extra jobs ---------------------------------------------------------
+# sweep/extra/<name>.job holds one line, "<dir> <msub args...>". It is submitted
+# once, ahead of both families, when a slot is free, then renamed
+# <name>.job.<jobid>. A refused msub leaves it for the next poll. Pending extras
+# do not keep the submitter alive once both families are finished.
+extra_pass() {   # uses and updates nq
+    local job name dir args new
+    for job in "$STATE"/extra/*.job; do
+        [ -f "$job" ] || continue
+        [ "$nq" -lt "$MAX_QUEUED" ] || return
+        name=$(basename "$job" .job)
+        read -r dir args < "$job"
+        if [ -z "$dir" ] || [ ! -d "$dir" ]; then
+            log "extra/$name: directory '$dir' not found; left alone"; continue
+        fi
+        # shellcheck disable=SC2086   # args are msub words, split on purpose
+        new=$(submit "$dir" $args)
+        if [ -n "$new" ]; then
+            nq=$((nq + 1))
+            [ "$DRY_RUN" = 1 ] || mv "$job" "$job.$new"
+            log "extra/$name: submitted $args as $new"
+        else
+            log "extra/$name: msub failed (see msub.err); will retry"
+        fi
+    done
+}
+
 # ---- main loop ----------------------------------------------------------------
 while :; do
     if refresh_queue; then
         remaining=0
         nq=$(n_queued)   # counted once per poll; showq can lag a fresh msub
+        extra_pass
         cai_pass
         plate_pass
         [ "$remaining" -eq 1 ] || break

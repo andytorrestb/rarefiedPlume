@@ -300,3 +300,57 @@ def test_non_numeric_msub_output_is_a_refusal(sweep):
     sweep.msub_garbage()
     sweep.run_pass()
     assert sweep.state("plate/Kn100_zD25").split()[0] == "pending"
+
+
+# ---- one-off extra jobs (sweep/extra/<name>.job: "<dir> <msub args...>") ----
+def add_extra(sweep, name: str, dirname: str = "syncdir") -> Path:
+    d = sweep.tmp / dirname
+    d.mkdir(exist_ok=True)
+    extra = sweep.state_dir / "extra"
+    extra.mkdir(exist_ok=True)
+    job = extra / f"{name}.job"
+    job.write_text(f"{d} -N {name} syncResults.sh\n")
+    return job
+
+
+def test_extra_job_takes_free_slot_before_sweep(sweep):
+    job = add_extra(sweep, "sync")
+    sweep.queue("83376", "1", "2")                       # one free slot; cai Kn0p001 also wants it
+    assert sweep.run_pass() == ["syncdir -N sync syncResults.sh"]
+    assert not job.exists()
+    assert (sweep.state_dir / "extra" / "sync.job.90000").exists()
+    assert "extra/sync: submitted" in (sweep.state_dir / "sweep.log").read_text()
+
+
+def test_extra_job_waits_while_queue_full(sweep):
+    job = add_extra(sweep, "sync")
+    sweep.queue("83366", "83376", "1", "2")
+    assert sweep.run_pass() == []
+    assert job.exists()
+
+
+def test_extra_job_msub_refusal_keeps_it_for_retry(sweep):
+    job = add_extra(sweep, "sync")
+    sweep.queue("83366", "83376")
+    sweep.msub_fails()
+    sweep.run_pass()
+    assert job.exists()
+
+
+def test_submitted_extra_job_is_not_resubmitted(sweep):
+    add_extra(sweep, "sync")
+    sweep.queue("83366", "83376")
+    sweep.run_pass()
+    sweep.queue("83366", "83376")
+    assert not any("syncResults.sh" in l for l in sweep.run_pass())
+
+
+def test_pending_extra_job_does_not_keep_finished_sweep_alive(sweep):
+    for c in CAI:
+        sweep.set_state(c, "done 1 1 0")
+    for c in PLATE:
+        sweep.set_state(f"plate/{c}", "done 1 1 0")
+    add_extra(sweep, "sync")
+    sweep.queue("1", "2", "3", "4")                      # full: the extra cannot go in
+    sweep.run_pass(env={"ONESHOT": "0", "POLL": "1"})    # must exit, not loop
+    assert "sweep complete" in (sweep.state_dir / "sweep.log").read_text()
