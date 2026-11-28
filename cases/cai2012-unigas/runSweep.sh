@@ -95,7 +95,7 @@ QUEUE=""
 refresh_queue() {
     local out
     out=$(showq -u "$USER_NAME" 2>/dev/null) || return 1
-    grep -q '^Total jobs' <<< "$out" || return 1
+    grep -q '^Total job' <<< "$out" || return 1   # 'Total job:' when exactly one
     QUEUE=$(awk -v u="$USER_NAME" '$2==u {print $1}' <<< "$out")
 }
 n_queued() { [ -z "$QUEUE" ] && echo 0 || wc -l <<< "$QUEUE"; }
