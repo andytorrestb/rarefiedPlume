@@ -264,7 +264,7 @@ def test_main_writes_tables_metadata_and_figures(tmp_path):
     assert set(meta["figures"]) >= {"profiles_centreline", "field_error", "total_n"}
     for name in ("lines.csv", "totals.csv", "plane_error.csv"):
         assert (out / name).is_file()
-    assert len(list(out.glob("*.pdf"))) == 17 and len(list(out.glob("*.png"))) == 17
+    assert len(list(out.glob("*.pdf"))) == 18 and len(list(out.glob("*.png"))) == 18
 
 
 def test_rerun_overwrites_and_keeps_unrelated_files(tmp_path):
@@ -275,7 +275,7 @@ def test_rerun_overwrites_and_keeps_unrelated_files(tmp_path):
     (out / "notes.txt").write_text("x")
     assert family.main([str(cases_dir), str(out)]) == 0
     assert family.main([str(cases_dir), str(out)]) == 0
-    assert (out / "notes.txt").read_text() == "x" and len(list(out.glob("*.png"))) == 17
+    assert (out / "notes.txt").read_text() == "x" and len(list(out.glob("*.png"))) == 18
 
 
 def test_no_finished_case_is_an_error_not_a_crash(tmp_path):
