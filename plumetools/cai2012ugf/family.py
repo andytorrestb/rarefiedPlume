@@ -265,7 +265,7 @@ def plane_cell_areas(plane: pd.DataFrame) -> np.ndarray:
 
 def _signed_rel(sim: np.ndarray, cai: np.ndarray, valid: np.ndarray) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
-        rel = (sim - cai) / cai
+        rel = (cai - sim) / cai
     return np.where(valid & (cai != 0.0), rel, np.nan)
 
 
@@ -338,6 +338,8 @@ def _metadata(cases: list[FamilyCase], skipped: dict[str, str], field_limits: di
                                  "fewer valid bins/cells than total_figures_min_points omitted "
                                  "(n_valid in totals.csv)")
     figures["field_error"] = ("signed relative error on the meridional plane; rows n, u, T, p; "
+                              "all quantities use (Cai - sim)/Cai so Cai underprediction is blue "
+                              "and overprediction is red; "
                               "columns Kn_e; symmetric colour scale per row, limit min(1, 98th "
                               "percentile |eps|), saturating beyond it (arrows; see "
                               "field_error_colour_limits); grey = excluded/no data")
@@ -362,11 +364,11 @@ def _metadata(cases: list[FamilyCase], skipped: dict[str, str], field_limits: di
             "z/D": "distance from the axis in the meridional plane over the exit diameter",
             "theta": "polar angle of a ray from the axis, at the exit centre",
             "Kn_e": "exit Knudsen number (on the diameter)",
-            "eps_q": "signed relative error (sim - Cai)/Cai of quantity q",
+            "eps_q": "signed relative error (Cai - sim)/Cai of quantity q",
             "<eps_q^2>^(1/2)": "RMS of |eps_q| over a line (per bin) or the plane (per area)",
         },
         "definitions": {
-            "relative_error": "(sim - Cai)/Cai, where Cai != 0; statistics use |.|",
+            "relative_error": "(Cai - sim)/Cai, where Cai != 0; error statistics use magnitudes",
             "absolute_error": "|sim - Cai| / scale; scale 1 for n, T, p and S0 for u",
             "plane_velocity": ("u_R sqrt(beta_0) on rays and plane (comparison.yaml's plane "
                                "velocity is the axial u_x, whose Cai value is small at large "

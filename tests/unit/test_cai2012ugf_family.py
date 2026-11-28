@@ -225,7 +225,10 @@ def test_family_tables_have_every_region_quantity_and_signed_error(tmp_path):
     assert set(totals["region"]) == set(family.LINES) | {"plane"}
     assert set(totals.query("region == 'plane'")["weighting"]) == {"area", "cell"}
     assert set(totals["quantity"]) == set(family.QUANTITIES)
-    assert np.allclose(lines.query("valid")["rel"], RATIO - 1)
+    for quantity in family.QUANTITIES:
+        expected = 1 - RATIO
+        assert np.allclose(lines.query("valid and quantity == @quantity")["rel"], expected)
+        assert np.allclose(plane.query("valid and quantity == @quantity")["rel"], expected)
     assert np.allclose(totals["rms_rel"], RATIO - 1)
     assert set(plane.columns) >= {"case", "kn", "x", "z", "quantity", "rel", "valid"}
 
