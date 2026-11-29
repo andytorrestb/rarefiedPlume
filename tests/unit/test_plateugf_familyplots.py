@@ -147,6 +147,6 @@ def test_integrated_error_filters_and_sorts_cases(monkeypatch, tmp_path):
             assert any(line.get_ydata()[0] == 0.0 and line.get_ydata()[-1] == 0.0
                        for line in ax.lines if line.get_marker() == "None")
         assert len(set(marker_styles.values())) == 2
-        assert len(set(panel_limits)) == 3
+        assert len(set(panel_limits)) == 1          # one scale for all panels
     finally:
         plt.close(fig)

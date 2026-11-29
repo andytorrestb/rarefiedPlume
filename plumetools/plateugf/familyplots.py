@@ -30,7 +30,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
-from plumetools.cai2012ugf.familyplots import (KN_LABEL, STYLE, _save, kn_colour,  # noqa: E402
+from plumetools.cai2012ugf.familyplots import (KN_LABEL, STYLE, _save, kn_colour, nice_limit,  # noqa: E402
                                               kn_text)
 from plumetools.plateugf.family import LINES, QUANTITIES  # noqa: E402
 
@@ -87,7 +87,7 @@ def _legend(fig, entries, title: str, extra=()) -> None:
 def error_limit(values: np.ndarray) -> float:
     """Symmetric y-limit of an error panel: the largest finite |error|, so no
     curve is ever cut off (the low-Kn_e errors are the point of the figure)."""
-    return _symmetric_limit(np.asarray(values, float), 100)
+    return nice_limit(_symmetric_limit(np.asarray(values, float), 100))
 
 
 def _symmetric_limit(values: np.ndarray, pct: float) -> float:
@@ -114,6 +114,8 @@ def _series(data: pd.DataFrame, by: str):
 def _line_figure(data: pd.DataFrame, line: str, by: str, kind: str, title: str,
                  out_dir: Path, stem: str) -> list[Path]:
     fig, axes = _row_axes()
+    shared = error_limit(np.concatenate([data[f"{q}_rel"].to_numpy(float)
+                                         for q in QUANTITIES])) if kind == "errors" else None
     for ax, q in zip(axes, QUANTITIES):
         for _, colour, marker, leg, d in _series(data, by):
             s = d["s_over_H"]
@@ -126,8 +128,7 @@ def _line_figure(data: pd.DataFrame, line: str, by: str, kind: str, title: str,
                         **_hollow(leg, colour))
         if kind == "errors":
             ax.axhline(0.0, color="0.5", lw=0.5)
-            lim = error_limit(data[f"{q}_rel"].to_numpy(float))
-            ax.set_ylim(-lim, lim)
+            ax.set_ylim(-shared, shared)         # same scale in every panel
             ax.set_ylabel(ERROR_LABEL[q])
         else:
             ax.set_ylabel(VALUE_LABEL[q])
@@ -146,8 +147,9 @@ def _face_error(faces: pd.DataFrame, zd: float, out_dir: Path) -> list[Path]:
     kns = sorted(data["kn"].unique(), reverse=True)
     fig, axes = plt.subplots(len(kns), 3, figsize=(7.2, 1.6 + 1.5 * len(kns)),
                              constrained_layout=True, squeeze=False)
+    lim = nice_limit(_symmetric_limit(np.concatenate(
+        [data[f"{q}_rel"].to_numpy(float) for q in QUANTITIES]), 98))  # one scale, all columns
     for j, q in enumerate(QUANTITIES):
-        lim = _symmetric_limit(data[f"{q}_rel"].to_numpy(float), 98)
         image = None
         for i, kn in enumerate(kns):
             ax, d = axes[i, j], data[data["kn"] == kn]
@@ -268,6 +270,8 @@ def _integrated_error_vs_standoff(integrated: pd.DataFrame,
               for i, kn in enumerate(kns)}
 
     fig, axes = _row_axes()
+    lim = error_limit(data.loc[data["quantity"].isin(list(INTEGRATED_LABEL)),
+                               "error_pct"].to_numpy(float))  # same scale in every panel
     for ax, q in zip(axes, INTEGRATED_LABEL):
         quantity = data[data["quantity"] == q]
         for kn in kns:
@@ -275,7 +279,6 @@ def _integrated_error_vs_standoff(integrated: pd.DataFrame,
             colour, marker = styles[kn]
             ax.plot(d["zd"], d["error_pct"], "-", color=colour, marker=marker,
                     ms=2.5)
-        lim = error_limit(quantity["error_pct"].to_numpy(float))
         ax.axhline(0.0, color="0.5", lw=0.5)
         ax.set_ylim(-lim, lim)
         ax.set_xlabel(r"$z_d = H/D_e$")

@@ -150,8 +150,32 @@ def _profiles(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
     return _save(fig, out_dir, f"profiles_{line}")
 
 
+def nice_limit(value: float) -> float:
+    """``value`` rounded up to the next 1, 2, 2.5, 5 x 10^k, so shared axis
+    and colour limits land on round numbers."""
+    if not np.isfinite(value) or value <= 0.0:
+        return 1.0
+    scale = 10.0 ** math.floor(math.log10(value))
+    for step in (1.0, 2.0, 2.5, 5.0, 10.0):
+        if value <= step * scale * (1.0 + 1e-9):
+            return step * scale
+    return 10.0 * scale
+
+
+def error_line_limit(rel: np.ndarray) -> float:
+    """One symmetric y-limit shared by every panel of an ``error_*`` figure:
+    the 99th percentile |eps| over all quantities (outliers at the density
+    floor would flatten the rest), rounded up."""
+    finite = np.abs(np.asarray(rel, float))
+    finite = finite[np.isfinite(finite)]
+    if not finite.size:
+        return 1.0
+    return nice_limit(max(0.01, 1.05 * float(np.percentile(finite, 99))))
+
+
 def _errors(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
     data = lines[lines["line"] == line]
+    limit = error_line_limit(data.loc[data["valid"].astype(bool), "rel"].to_numpy(float))
     fig, axes = _grid_axes()
     for ax, q in zip(axes.flat, QUANTITIES):
         sub = data[(data["quantity"] == q) & data["valid"]]
@@ -159,11 +183,7 @@ def _errors(lines: pd.DataFrame, line: str, out_dir: Path) -> list[Path]:
             d = sub[sub["kn"] == kn]
             ax.plot(d["s"], d["rel"], "-", color=kn_colour(kn))
         ax.axhline(0.0, color="0.5", lw=0.5)
-        finite = np.abs(sub["rel"].to_numpy(float))
-        finite = finite[np.isfinite(finite)]
-        if finite.size:                    # outliers at the density floor would flatten the rest
-            limit = max(0.01, 1.05 * float(np.percentile(finite, 99)))
-            ax.set_ylim(-limit, limit)
+        ax.set_ylim(-limit, limit)        # same scale in every panel
         ax.set_xlabel(_distance_label(line))
         ax.set_ylabel(ERROR_LABEL[q])
         _panel_title(ax, QUANTITY_TITLE[q])
@@ -256,15 +276,22 @@ def plane_grid(d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def field_limits(plane: pd.DataFrame) -> dict:
-    """Per quantity: the field map's symmetric colour limit, min(1, 98th
-    percentile |eps|) over valid cells of all cases, and the fraction of those
-    cells beyond it (drawn saturated)."""
-    out = {}
+    """Per quantity: the field map's symmetric colour limit and the fraction
+    of valid cells beyond it (drawn saturated). The limit is the same for
+    every quantity, so all rows share one colour scale: the largest per-
+    quantity min(1, 98th percentile |eps|) over valid cells of all cases,
+    rounded up."""
+    values_by_q, own = {}, []
     for q in QUANTITIES:
         sub = plane[(plane["quantity"] == q) & plane["valid"]] if len(plane) else plane
         values = np.abs(sub["rel"].to_numpy(float)) if len(sub) else np.array([])
-        values = values[np.isfinite(values)]
-        limit = max(1e-3, min(1.0, float(np.percentile(values, 98)))) if values.size else 1.0
+        values_by_q[q] = values = values[np.isfinite(values)]
+        if values.size:
+            own.append(max(1e-3, min(1.0, float(np.percentile(values, 98)))))
+    limit = min(1.0, nice_limit(max(own))) if own else 1.0
+    out = {}
+    for q in QUANTITIES:
+        values = values_by_q[q]
         out[q] = {"limit": round(limit, 6),
                   "saturated_fraction": round(float((values > limit).mean()), 6)
                   if values.size else 0.0}

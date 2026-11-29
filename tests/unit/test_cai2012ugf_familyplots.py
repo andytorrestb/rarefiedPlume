@@ -131,3 +131,16 @@ def test_field_limits_report_the_saturated_fraction():
                           "rel": np.r_[np.linspace(-0.1, 0.1, 98), 5.0, -5.0]})
     lim = familyplots.field_limits(plane)["n"]
     assert lim["limit"] < 1.0 and lim["saturated_fraction"] == pytest.approx(0.02, abs=0.011)
+
+
+def test_nice_limit_rounds_up_to_1_2_2p5_5():
+    assert [familyplots.nice_limit(v) for v in (0.07, 0.3, 0.8, 1.0, 24.1, 41.0)] == \
+        pytest.approx([0.1, 0.5, 1.0, 1.0, 25.0, 50.0])
+
+
+def test_field_limits_are_shared_by_every_quantity():
+    rows = [pd.DataFrame({"kn": 1.0, "quantity": q, "valid": True,
+                          "rel": np.linspace(-a, a, 200)})
+            for q, a in zip(familyplots.QUANTITIES, (0.05, 0.1, 0.3, 0.2))]
+    limits = familyplots.field_limits(pd.concat(rows, ignore_index=True))
+    assert {v["limit"] for v in limits.values()} == {0.5}
