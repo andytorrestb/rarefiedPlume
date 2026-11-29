@@ -258,8 +258,11 @@ def _integrated(integrated: pd.DataFrame, out_dir: Path) -> list[Path]:
     return _save(fig, out_dir, "integrated_ratio")
 
 
-def _integrated_error_vs_standoff(integrated: pd.DataFrame,
-                                  out_dir: Path) -> list[Path]:
+def _integrated_error_vs_standoff(integrated: pd.DataFrame, out_dir: Path,
+                                  limit: float | None = None,
+                                  stem: str = "integrated_error_vs_standoff") -> list[Path]:
+    """Integrated-load error [%] vs stand-off; ``limit`` fixes the symmetric
+    y-limit (default: the shared, rounded data limit)."""
     data = integrated[(integrated["scope"] == "whole")
                       & (integrated["leg"] == "sampling")].copy()
     data = data[np.isfinite(data["ratio"].to_numpy(float))]
@@ -270,8 +273,9 @@ def _integrated_error_vs_standoff(integrated: pd.DataFrame,
               for i, kn in enumerate(kns)}
 
     fig, axes = _row_axes()
-    lim = error_limit(data.loc[data["quantity"].isin(list(INTEGRATED_LABEL)),
-                               "error_pct"].to_numpy(float))  # same scale in every panel
+    lim = limit if limit is not None else error_limit(
+        data.loc[data["quantity"].isin(list(INTEGRATED_LABEL)),
+                 "error_pct"].to_numpy(float))                # same scale in every panel
     for ax, q in zip(axes, INTEGRATED_LABEL):
         quantity = data[data["quantity"] == q]
         for kn in kns:
@@ -285,7 +289,7 @@ def _integrated_error_vs_standoff(integrated: pd.DataFrame,
         ax.set_ylabel(INTEGRATED_ERROR_LABEL[q])
         _panel_title(ax, INTEGRATED_ERROR_TITLE[q])
     _legend(fig, [(kn_text(kn), *styles[kn]) for kn in kns], KN_LABEL)
-    return _save(fig, out_dir, "integrated_error_vs_standoff")
+    return _save(fig, out_dir, stem)
 
 
 def _moment_ratios(moments: pd.DataFrame, item: str) -> pd.DataFrame:
@@ -356,5 +360,7 @@ def draw_all(lines: pd.DataFrame, faces: pd.DataFrame, totals: pd.DataFrame,
     paths += _total_face(totals, out_dir)
     paths += _integrated(integrated, out_dir)
     paths += _integrated_error_vs_standoff(integrated, out_dir)
+    paths += _integrated_error_vs_standoff(integrated, out_dir, limit=100.0,
+                                           stem="integrated_error_vs_standoff_pm100")
     paths += _moments(moments, out_dir)
     return paths

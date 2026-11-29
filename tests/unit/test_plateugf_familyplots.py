@@ -26,11 +26,12 @@ def test_draw_all_counts(tmp_path):
     tables = build_tables(tmp_path, [(10.0, 25), (1.0, 25), (1.0, 50), (0.1, 100)])
     paths = familyplots.draw_all(*tables, tmp_path / "out")
     stems = {p.stem for p in paths}
-    # set 1: 3 z/D x 5; set 2: 3 Kn x 4; family: 5
-    assert len(stems) == 15 + 12 + 5 and {p.suffix for p in paths} == {".png", ".pdf"}
+    # set 1: 3 z/D x 5; set 2: 3 Kn x 4; family: 6 (integrated error twice)
+    assert len(stems) == 15 + 12 + 6 and {p.suffix for p in paths} == {".png", ".pdf"}
     assert {"zD25_face_error", "Kn1_profiles_along_y", "Kn0p1_error_along_z",
             "total_error_lines", "total_error_face", "integrated_ratio",
-            "integrated_error_vs_standoff", "moments"} <= stems
+            "integrated_error_vs_standoff", "integrated_error_vs_standoff_pm100",
+            "moments"} <= stems
     assert all(p.is_file() and p.stat().st_size > 0 for p in paths)
 
 
