@@ -151,3 +151,20 @@ def test_integrated_error_filters_and_sorts_cases(monkeypatch, tmp_path):
         assert len(set(panel_limits)) == 1          # one scale for all panels
     finally:
         plt.close(fig)
+
+
+def test_integrated_ratio_panels_share_one_range_about_one(monkeypatch, tmp_path):
+    integrated = pd.DataFrame({
+        "quantity": list(familyplots.INTEGRATED_LABEL) * 2,
+        "zd": 25, "scope": "whole", "leg": "sampling", "kn": [1.0] * 3 + [10.0] * 3,
+        "ratio": [0.8, 1.0, 1.41, 0.95, 1.0, 1.02]})
+    captured = {}
+    monkeypatch.setattr(familyplots, "_save",
+                        lambda fig, out_dir, stem: captured.update(fig=fig) or [])
+    familyplots._integrated(integrated, tmp_path)
+    fig = captured["fig"]
+    try:
+        limits = {ax.get_ylim() for ax in fig.axes[:3]}
+        assert limits == {(0.5, 1.5)}
+    finally:
+        plt.close(fig)

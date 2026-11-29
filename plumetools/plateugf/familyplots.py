@@ -244,10 +244,13 @@ INTEGRATED_ERROR_TITLE = {
 
 def _integrated(integrated: pd.DataFrame, out_dir: Path) -> list[Path]:
     fig, axes = _row_axes()
+    shown = integrated[integrated["quantity"].isin(list(INTEGRATED_LABEL))]
+    half = error_limit(shown["ratio"].to_numpy(float) - 1.0)  # one range about 1, every panel
     for ax, q in zip(axes, INTEGRATED_LABEL):
         for (zd, scope), d in integrated[integrated["quantity"] == q].groupby(["zd", "scope"]):
             _vs_kn(ax, d, "ratio", *standoff_style(zd), ls="-" if scope == "whole" else "--")
         ax.axhline(1.0, color="0.5", lw=0.5)
+        ax.set_ylim(1.0 - half, 1.0 + half)
         ax.set_xscale("log")
         ax.set_xlabel(KN_LABEL)
         ax.set_ylabel(INTEGRATED_LABEL[q])
