@@ -23,7 +23,10 @@
 #   into one folder gives a case ParaView opens with every time step.
 #
 #   - <time> = every numeric directory in the case root (0 included; never
-#     processor*). A case with none is skipped.
+#     processor*). Skipped: a case with no time dirs, a case with only 0
+#     (Allmesh may still re-mesh it), a case with REBALANCE_FAILED.
+#   - a step whose processor0/<t> holds fields the root <t> lacks is a partial
+#     reconstruction: skipped this run, counted as inprogress
 #   - an archive that already exists is skipped; the mesh is packed once
 #   - a step (or constant/ for the mesh) with any file modified in the last
 #     SETTLE_MIN minutes (default 30) is still being written: skipped this
@@ -67,6 +70,16 @@ time_dirs() {   # case dir -> every numeric time dir name, numerically sorted
 settled() {     # dir -> 0 when nothing in it changed in the last SETTLE_MIN minutes
     [ "$SETTLE_MIN" = 0 ] && return 0
     [ -z "$(find "$1" -newermt "-${SETTLE_MIN} minutes" -print -quit 2>/dev/null)" ]
+}
+
+complete() {    # case time -> 0 unless processor0/<t> holds entries the root <t> lacks
+    local p=$1/processor0/$2 n
+    [ -d "$p" ] || return 0
+    for n in "$p"/*; do
+        n=$(basename "$n")
+        [ "$n" = lagrangian ] || [ "$n" = '*' ] || [ -e "$1/$2/$n" ] || return 1
+    done
+    return 0
 }
 
 TMP=$(mktemp -d)
@@ -118,6 +131,12 @@ for fam in "${FAMILIES[@]}"; do
         if [ "${#times[@]}" -eq 0 ]; then
             echo "$key: no time directories, skipped"; continue
         fi
+        if [ -e "$case/REBALANCE_FAILED" ]; then   # may hold a partial reconstruction
+            echo "$key: REBALANCE_FAILED present, skipped"; continue
+        fi
+        if [ "${times[*]}" = 0 ]; then   # Allmesh may still re-mesh / re-init 0/
+            echo "$key: no results yet, skipped"; continue
+        fi
         out=$DEST/$fam/$name
         [ "$DRYRUN" = 1 ] || mkdir -p "$out"
 
@@ -142,6 +161,9 @@ for fam in "${FAMILIES[@]}"; do
                 skipped=$((skipped + 1))
             elif ! settled "$case/$t"; then
                 echo "$key: $t in progress, skipped this run"; inprogress=$((inprogress + 1))
+            elif ! complete "$case" "$t"; then
+                echo "$key: $t incomplete (fewer fields than processor0/$t), skipped this run"
+                inprogress=$((inprogress + 1))
             elif [ "$DRYRUN" = 1 ]; then
                 would "$key" "$file" "$case/$t"
             else

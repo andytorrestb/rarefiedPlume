@@ -69,6 +69,14 @@ opened in ParaView, not just the last step.
 - **Log.** `pack.log` gets one line per run, with counts for archived,
   skipped, in progress and bytes.
 
+## Added after the final review
+- A case holding only `0/` is not packed yet: Allmesh can still re-mesh it and
+  re-initialise `0/`. Once a later step exists the mesh is final.
+- A case with `REBALANCE_FAILED` is skipped, because it may hold a partial
+  reconstruction.
+- A root `<t>/` missing entries that `processor0/<t>/` has is treated as a
+  partial reconstruction and skipped for this run.
+
 ## Left to the builder
 - Update `cases/tests/test_packFields.sh` to cover:
   - several steps per case and the mesh archive;

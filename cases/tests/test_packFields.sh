@@ -40,7 +40,8 @@ run || fail "first run exited non-zero: $(cat "$TT/err")"
 want="A_mesh.tar.gz A_t0.10000001.tar.gz A_t0.9.tar.gz A_t0.tar.gz A_t1e-05.tar.gz"
 got=$(ls "$AD" | sort | tr '\n' ' ' | sed 's/ $//')
 [ "$got" = "$want" ] || fail "A archives: got [$got] want [$want]"
-[ -f "$D/cai2012-unigas/B/B_mesh.tar.gz" ] && [ -f "$D/cai2012-unigas/B/B_t0.tar.gz" ] || fail "B mesh/t0 missing"
+[ ! -e "$D/cai2012-unigas/B" ] || fail "B packed though it has only 0 (mesh may still change)"
+grep -q 'cai2012-unigas/B: no results yet, skipped' "$TT/out" || fail "no skip line for B"
 L=$(tar -tzf "$AD/A_t0.9.tar.gz")
 for f in A/0.9/p A/0.9/uniform/time; do grep -qx "$f" <<<"$L" || fail "A_t0.9 lacks $f"; done
 for bad in lagrangian processor constant system; do
@@ -51,12 +52,12 @@ for f in A/constant/polyMesh/owner A/system/controlDict A/A.foam; do
     grep -qx "$f" <<<"$M" || fail "A_mesh lacks $f"
 done
 ! grep -qE '^A/(0|0\.9)/' <<<"$M" || fail "A_mesh contains a time dir"
-lastlog | grep -q 'archived=10 skipped=0 inprogress=0' || fail "first run counts: $(lastlog)"
+lastlog | grep -q 'archived=8 skipped=0 inprogress=0' || fail "first run counts: $(lastlog)"
 [ -z "$(find "$D" -name '*.partial')" ] || fail ".partial left behind"
 
 # 3. rerun skips everything
 run || fail "rerun exited non-zero"
-lastlog | grep -q 'archived=0 skipped=10' || fail "rerun counts: $(lastlog)"
+lastlog | grep -q 'archived=0 skipped=8' || fail "rerun counts: $(lastlog)"
 
 # 4. a new step adds one archive, keeps the rest
 mkdir -p "$A/1.5"; echo p > "$A/1.5/p"
@@ -76,11 +77,30 @@ run 30 || fail "settled run exited non-zero"
 
 # 6. a mesh still being written waits
 DC="$S/plate-unigas/Cases/D"
-mkdir -p "$DC"/{0,constant/polyMesh,system}; echo o > "$DC/constant/polyMesh/owner"
-old "$DC/0"
+mkdir -p "$DC"/{0,0.1,constant/polyMesh,system}; echo o > "$DC/constant/polyMesh/owner"
+echo p > "$DC/0.1/p"; old "$DC/0"; old "$DC/0.1"
 run 30 || fail "mesh-settle run exited non-zero"
 [ ! -e "$D/plate-unigas/D/D_mesh.tar.gz" ] || fail "unsettled mesh packed"
 grep -q 'plate-unigas/D: mesh in progress' "$TT/out" || fail "no mesh in-progress line: $(cat "$TT/out")"
+
+# 6b. a partly reconstructed step (fewer fields than processor0/<t>) waits
+F="$S/plate-unigas/Cases/F"
+mkdir -p "$F"/{0,0.2,constant/polyMesh,system,processor0/0.2/uniform}
+echo p > "$F/0.2/p"; echo p > "$F/processor0/0.2/p"; echo T > "$F/processor0/0.2/T"
+old "$F"
+run 30 || fail "partial-reconstruct run exited non-zero"
+grep -q 'plate-unigas/F: 0.2 incomplete' "$TT/out" || fail "no incomplete line: $(cat "$TT/out")"
+[ ! -e "$D/plate-unigas/F/F_t0.2.tar.gz" ] || fail "incomplete step packed"
+mkdir -p "$F/0.2/uniform"; echo T > "$F/0.2/T"; old "$F"
+run 30 || fail "complete-reconstruct run exited non-zero"
+[ -f "$D/plate-unigas/F/F_t0.2.tar.gz" ] || fail "complete step not packed"
+
+# 6c. a case with a REBALANCE_FAILED marker is left alone
+G="$S/plate-unigas/Cases/G"
+mkdir -p "$G"/{0,0.3,constant/polyMesh,system}; echo p > "$G/0.3/p"; echo why > "$G/REBALANCE_FAILED"
+run || fail "rebalance-failed run exited non-zero"
+grep -q 'plate-unigas/G: REBALANCE_FAILED present, skipped' "$TT/out" || fail "no REBALANCE_FAILED line"
+[ ! -e "$D/plate-unigas/G" ] || fail "case with REBALANCE_FAILED packed"
 
 # 7. stale partial is redone
 rm "$D/plate-unigas/C/C_t0.5.tar.gz"; echo junk > "$D/plate-unigas/C/C_t0.5.tar.gz.partial"
