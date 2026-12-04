@@ -271,7 +271,7 @@ meta:
   study: Plate-load discrepancy diagnostics (in-run sampling) on uniGasFoam hybrid
     USP-DSMC
   unigas_branch: feat/plate-diagnostics
-  unigas_commit: ba0536d00442301653d9c3ba5a908ea7d22d42ab
+  unigas_commit: 764f2d3144a64e7444b7a5ff6253da533a58d1a9
   twin_of: Kn0p01_zD25
 model: nozzle_exit_plume
 nozzle:
