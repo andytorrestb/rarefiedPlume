@@ -172,7 +172,13 @@ for case in $CASES; do
             # rank-count change copies processor0's uniGasVolFields state to every
             # rank, which is only safe while that state is not yet in use.
             run_to 1 || exit 1
-            printf '>>> re-split: resume on 8 ranks\n'
+            # As Allrun's resplit does (rebalance clear): drop the uniGasVolFields
+            # state, sized for the old split. At 1 transit the averages restart
+            # anyway (resetAtOutputUntilTime); Allrun's rank-count path skips this
+            # step unless the measured-weights decision says go.
+            t1=$(ls -d processor0/[0-9]* | sed 's#processor0/##' | sort -g | tail -1)
+            python -m plumetools.cai2012ugf.rebalance clear . --time "$t1" || exit 1
+            printf '>>> re-split at t = %s: resume on 8 ranks\n' "$t1"
             run_to 1.5 8 1000 || exit 1
             run_to 2 8 || exit 1
             grep -E "rebalance|decompos" output.log | tail -4
