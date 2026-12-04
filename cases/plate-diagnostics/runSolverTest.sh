@@ -9,11 +9,17 @@
 # Solver tests of uniGasPlateDiagnostics on the smoke mesh (Tests/, staged by
 # `python generate_cases.py --smoke`), with the diagnostics build:
 #
-#     msub -v TEST=history,CASES="Kn100_zD25 Kn100_free" runSolverTest.sh
+#     msub -v TEST=history+blocks,CASES="Kn100_zD25 Kn100_free" runSolverTest.sh
 #     msub -v TEST=restart,CASES=Kn100_zD25 runSolverTest.sh     # the restart test
+#     msub -v TEST=overhead,CASES=Kn100_zD25 runSolverTest.sh    # cost of the sampling
 #
-# Variables: CASES (default "Kn100_zD25 Kn100_free"), TEST (comma list of
-# diag-check tests, default history), TRANSITS (default 2 = the whole smoke run).
+# Variables: CASES (default "Kn100_zD25 Kn100_free"), TEST (diag-check tests joined
+# by "+": msub -v splits its argument on commas), TRANSITS (default 2 = the whole
+# smoke run).
+# TEST=overhead copies each case twice (Tests/<case>_ovh_diag, _ovh_nodiag; the mesh
+# is kept, the run output cleaned), removes plate_diagnostics from the nodiag copy's
+# case.yaml, runs both to TRANSITS one after the other on this node and prints the
+# wall times and the overhead.
 # TEST=restart instead runs the restart sequence (plan Task 7): to 1 transit, on to
 # 2, a forced re-split (reconstructPar + decomposePar), on to 3, then
 # diag-check restart and identity. Exits non-zero on the first failure.
@@ -39,12 +45,53 @@ run_to() {   # run_to <transits>
 
 checks() {   # checks <comma list>
     local t
-    for t in ${1//,/ }; do
+    for t in ${1//[,+]/ }; do
         python -m plumetools.plateugf diag-check . --test "$t" || return 1
     done
 }
 
+overhead() {   # overhead <case>: wall time with and without the sampling
+    local variant dir t0 t1 diag=
+    for variant in diag nodiag; do
+        dir=Tests/${1}_ovh_$variant
+        rm -rf "$dir" && cp -r "Tests/$1" "$dir" || return 1
+        (
+            cd "$dir" || exit 1
+            ./Allclean > /dev/null || exit 1
+            rm -rf postProcessing output.log error.log log.uniGasFoam
+            if [ "$variant" = nodiag ]; then
+                python - <<'PY' || exit 1
+import yaml
+raw = yaml.safe_load(open("case.yaml"))
+raw.pop("plate_diagnostics", None)
+yaml.safe_dump(raw, open("case.yaml", "w"), sort_keys=False)
+PY
+            fi
+            python -m plumetools.plateugf setup . > log.setup.test 2>&1 || exit 1
+            if [ "$variant" = nodiag ] && grep -q uniGasPlateDiagnostics system/fieldPropertiesDict; then
+                echo "nodiag still has the entry" >&2; exit 1
+            fi
+            t0=$(date +%s)
+            run_to "$TRANSITS" || exit 1
+            t1=$(date +%s)
+            echo $((t1 - t0)) > wall.test
+        ) || return 1
+        printf '    %-7s wall %s s\n' "$variant" "$(cat "$dir/wall.test")"
+    done
+    python - "Tests/${1}_ovh_diag/wall.test" "Tests/${1}_ovh_nodiag/wall.test" <<'PY'
+import sys
+d, n = (float(open(p).read()) for p in sys.argv[1:])
+print(f"    overhead {100 * (d / n - 1):+.1f} % (diag {d:.0f} s, nodiag {n:.0f} s)")
+PY
+}
+
 for case in $CASES; do
+    if [ "$TEST" = overhead ]; then
+        printf '\n### %s (overhead)\n' "$case"
+        overhead "$case" || fail "$case: overhead"
+        [ "$STATUS" -eq 0 ] || break
+        continue
+    fi
     dir=Tests/$case
     [ -d "$dir" ] || { fail "no $dir: run python generate_cases.py --smoke"; break; }
     printf '\n### %s (%s)\n' "$case" "$TEST"
@@ -54,6 +101,8 @@ for case in $CASES; do
             ./Allmesh > log.Allmesh.test 2>&1 || { tail -30 log.Allmesh.test >&2; exit 1; }
         fi
         if [ "$TEST" = restart ]; then
+            ./Allclean > /dev/null || exit 1          # from t = 0; the mesh is kept
+            rm -rf postProcessing output.log error.log log.uniGasFoam
             run_to 1 && run_to 2 || exit 1
             latest=$(ls -d processor0/[0-9]* | sed 's#processor0/##' | sort -g | tail -1)
             printf '>>> forced re-split at t = %s\n' "$latest"
