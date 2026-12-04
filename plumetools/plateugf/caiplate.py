@@ -126,3 +126,76 @@ def plate_loads(points: np.ndarray, *, radius_m: float, number_density: float, s
         shear=np.column_stack([m["pxy"], m["pxz"]]),
         heat_flux=m["energy"] - 2.0 * kt * m["flux"],
     )
+
+
+# --------------------------------------------------------------------------- #
+# arrivals and the angular mass flux (plate-diagnostics spec §5)
+# --------------------------------------------------------------------------- #
+
+def flux_vector(points: np.ndarray, *, radius_m: float, number_density: float, speed: float,
+                temperature_K: float, mass_kg: float, n_radial: int = 48,
+                n_azimuthal: int = 96) -> np.ndarray:
+    """The number-flux VECTOR [1/(m^2 s)] at ``points`` (n, 3), x > 0: the same disk
+    integral as :func:`moments`' ``flux``, with ``Q = e`` instead of ``Q = e_x``."""
+    points = np.atleast_2d(np.asarray(points, float))
+    if np.any(points[:, 0] <= 0.0):
+        raise ValueError("every point must lie downstream of the exit plane (x > 0)")
+    beta = mass_kg / (2.0 * BOLTZMANN_J_PER_K * temperature_K)
+    m3 = _radial_table(math.sqrt(beta) * speed)[3] * beta ** -2.0
+    pref = number_density * (beta / math.pi) ** 1.5
+    qy, qz, w = _disk(radius_m, n_radial, n_azimuthal)
+    out = np.empty((len(points), 3))
+    chunk = max(1, 4_000_000 // w.size)
+    for start in range(0, len(points), chunk):
+        p = points[start:start + chunk]
+        dx = p[:, 0:1]
+        dy = p[:, 1:2] - qy[None, :]
+        dz = p[:, 2:3] - qz[None, :]
+        r2 = dx * dx + dy * dy + dz * dz
+        r = np.sqrt(r2)
+        mu = dx / r
+        weight = mu * w[None, :] / r2 * np.interp(mu, _MU, m3)
+        out[start:start + len(p)] = pref * np.column_stack(
+            [(weight * mu).sum(axis=1), (weight * dy / r).sum(axis=1), (weight * dz / r).sum(axis=1)])
+    return out
+
+
+def sphere_mass_flux(R_m: float, theta_deg, *, mass_kg: float, **exit) -> np.ndarray:
+    """Outward radial MASS flux [kg/(m^2 s)] on the sphere of radius ``R_m`` about
+    the exit centre, at polar angles ``theta_deg`` from +x (azimuthally symmetric).
+    Zero at and beyond 90 degrees: nothing crosses the exit plane backwards."""
+    theta = np.radians(np.atleast_1d(np.asarray(theta_deg, float)))
+    out = np.zeros(theta.size)
+    ahead = np.cos(theta) * R_m > 1e-12 * R_m
+    if ahead.any():
+        t = theta[ahead]
+        normal = np.column_stack([np.cos(t), np.sin(t), np.zeros(t.size)])
+        vec = flux_vector(R_m * normal, mass_kg=mass_kg, **exit)
+        out[ahead] = mass_kg * np.einsum("ij,ij->i", vec, normal)
+    return out
+
+
+def plate_arrivals(points: np.ndarray, *, wall_temperature_K: float, radius_m: float,
+                   number_density: float, speed: float, temperature_K: float,
+                   mass_kg: float, n_radial: int = 48, n_azimuthal: int = 96) -> dict:
+    """Per point of the upstream face (x = stand-off): the incident ``mass_flux``
+    [kg/(m^2 s)], ``incident_energy_flux`` and ``reflected_energy_flux`` [W/m^2]
+    (diffuse, full accommodation: ``2 k T_w`` per molecule). Each molecule arrives
+    once: in the collisionless limit nothing returns to a flat plate."""
+    m = moments(points, radius_m=radius_m, number_density=number_density, speed=speed,
+                temperature_K=temperature_K, mass_kg=mass_kg,
+                n_radial=n_radial, n_azimuthal=n_azimuthal)
+    return {"mass_flux": mass_kg * m["flux"],
+            "incident_energy_flux": m["energy"],
+            "reflected_energy_flux": 2.0 * BOLTZMANN_J_PER_K * wall_temperature_K * m["flux"]}
+
+
+def injected_mass_rate(*, radius_m: float, number_density: float, speed: float,
+                       temperature_K: float, mass_kg: float) -> float:
+    """Mass emitted per second by the exit disk [kg/s]: the one-sided flux of the
+    drifting Maxwellian, ``n c_m/(2 sqrt(pi)) [exp(-s^2) + sqrt(pi) s (1 + erf s)]``."""
+    c_m = math.sqrt(2.0 * BOLTZMANN_J_PER_K * temperature_K / mass_kg)
+    s = speed / c_m
+    gamma = number_density * c_m / (2.0 * math.sqrt(math.pi)) * (
+        math.exp(-s * s) + math.sqrt(math.pi) * s * (1.0 + math.erf(s)))
+    return gamma * mass_kg * math.pi * radius_m * radius_m
