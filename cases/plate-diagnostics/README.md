@@ -100,3 +100,20 @@ and `batch_sensitivity` (per load; the standard error is not trustworthy);
 `no_fields` (no averaged fields, so the spanwise load comes from the wall bands);
 `no_run_window`; `guard_violations:<n>` (crossings may have been missed: shorten
 Δt or move the sampling surfaces).
+
+## Cost of the sampling
+
+Measured on the smoke free twin (`Kn100_free`, 2 transits, 12 ranks, a whole node to
+itself; `msub -q normalq -l nodes=1:ppn=192 -v TEST=overhead,CASES=Kn100_free,TRANSITS=2
+runSolverTest.sh`), rank-0 solver CPU over five alternating runs:
+
+| build | with sampling | without | overhead |
+|---|---|---|---|
+| uniGasFoam-diag c1a7cf8 | 37.91, 37.35, 37.65 s | 35.59, 34.71 s | +7.1 % (spreads 1.5 %, 2.5 %) |
+
+The cost is one pass over the parcels each step (crossings of the hemispheres and
+planes). Only parcels in cells within |U|·Δt of a surface are traced, and the skip is
+exact (`TEST=verify-near`: 0 crossings among skipped parcels). This case is the worst
+case: nearly collisionless, so each parcel's own step is cheap. Collisional cases pay a
+smaller share. Timings on a shared node (12 of 192 cores) swung by more than the
+effect, from −20 % to +136 %, so measure on a whole node.
