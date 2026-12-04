@@ -13,6 +13,7 @@
 #     msub -v TEST=restart,CASES=Kn100_zD25 runSolverTest.sh     # the restart test
 #     msub -v TEST=overhead,CASES=Kn100_zD25 runSolverTest.sh    # cost of the sampling
 #     msub -v TEST=verify-near,CASES=Kn100_free runSolverTest.sh # the parcel skip is exact
+#     msub -v TEST=fit,CASES=Kn100_free runSolverTest.sh         # R = 1000 m is refused
 #
 # Variables: CASES (default "Kn100_zD25 Kn100_free"), TEST (diag-check tests joined
 # by "+": msub -v splits its argument on commas), TRANSITS (default 2 = the whole
@@ -104,7 +105,31 @@ verify_near() {   # verify_near <case>: no skipped parcel would have crossed
     )
 }
 
+fit() {   # fit <case>: a sphere that does not fit stops the run at start-up
+    local dir=Tests/${1}_fit
+    rm -rf "$dir" && cp -r "Tests/$1" "$dir" || return 1
+    (
+        cd "$dir" || exit 1
+        ./Allclean > /dev/null || exit 1
+        rm -rf postProcessing processor* output.log error.log log.uniGasFoam
+        python -m plumetools.plateugf setup . > log.setup.test 2>&1 || exit 1
+        sed -i 's/^\( *\)sphereRadii .*$/\1sphereRadii (1 1000);/' system/fieldPropertiesDict
+        grep -q "sphereRadii (1 1000)" system/fieldPropertiesDict || { echo "radius not set" >&2; exit 1; }
+        timeout 1200 uniGasFoam > log.uniGasFoam.fit 2>&1 && { echo "uniGasFoam did not stop" >&2; exit 1; }
+        grep -A3 "FOAM FATAL" log.uniGasFoam.fit | head -6
+        grep -q "sphere radius 1000 m does not fit the domain" log.uniGasFoam.fit \
+            || { echo "no fit message" >&2; tail -20 log.uniGasFoam.fit >&2; exit 1; }
+        echo "PASS  fit                      R = 1000 m refused at start-up"
+    )
+}
+
 for case in $CASES; do
+    if [ "$TEST" = fit ]; then
+        printf '\n### %s (fit)\n' "$case"
+        fit "$case" || fail "$case: fit"
+        [ "$STATUS" -eq 0 ] || break
+        continue
+    fi
     if [ "$TEST" = verify-near ]; then
         printf '\n### %s (verify-near)\n' "$case"
         verify_near "$case" || fail "$case: verify-near"
