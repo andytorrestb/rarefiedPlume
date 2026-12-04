@@ -238,3 +238,10 @@ cases/plate-unigas/results/
 cases/*-unigas/**/*.before-*
 cases/*-unigas/**/*.crash-*
 cases/cai2012-unigas/sweep.bak-*/
+
+# plate-diagnostics: generated case trees (system/, constant/, results/) and the
+# solver-test copies; run output, not source. results/ at the study level is kept.
+cases/plate-diagnostics/Cases/*/system/
+cases/plate-diagnostics/Cases/*/constant/
+cases/plate-diagnostics/Cases/*/results/
+cases/plate-diagnostics/Tests/

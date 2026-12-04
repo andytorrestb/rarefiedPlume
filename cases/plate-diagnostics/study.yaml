@@ -1,0 +1,60 @@
+# cases/plate-diagnostics -- plate-load discrepancy diagnostics: why Cai and
+# USP-DSMC predict different plate loads (in-run sampling, uniGasPlateDiagnostics).
+#
+#   python generate_cases.py --dry-run     the pilot cases; writes nothing
+#   python generate_cases.py               Cases/<case>/ (plate cases + free-plume twins)
+#   python generate_cases.py --smoke       Tests/Kn100_zD25 and Tests/Kn100_free (solver tests)
+#
+# A COPY of cases/plate-unigas's settings (that study and cases/cai2012-unigas are
+# never touched). Design: docs/superpowers/specs/2026-12-04-plate-diagnostics-design.md
+
+base_case: baseCase
+cases_dir: Cases
+manifest_name: manifest-diagnostics.yaml
+
+# The pilot (spec §1): Kn_e = 100 is the baseline, 0.01 the discrepancy case.
+kn_cases:
+  - {name: Kn100, Kn: 100.0}
+  - {name: Kn0p01, Kn: 0.01}
+
+standoffs_over_D: [25]
+margin_behind_plate_m: 1.75
+
+# Plate-free twin of each <Kn>_zD<twin_standoff_over_D> case, named <Kn>_free:
+# same domain, mesh sizing, weight and legs; plate: null, its refinement level
+# kept as a box of the plate's size; a virtual plane at x = H (spec §6).
+free_twins:
+  twin_standoff_over_D: 25
+
+# Copied into every case.yaml as plate_diagnostics (plumetools.plateugf.diagdict);
+# the plate patch, planes and spanwise bands are filled in per case.
+diagnostics:
+  backflow_patch: nozzle
+  origin_m: [0.0, 0.0, 0.0]
+  sphere_radii_m: [1.0, 2.0, 4.0]      # 5, 10, 20 D_e
+  n_theta_bins: 90
+  theta_max_deg: 90.0
+  n_bands_y: 40
+  n_bands_z: 20
+  n_cos_bins: 18
+  block_interval_s: null               # null: sampling leg / 100 (README)
+  flush_rows: 2000
+  surface_clearance_fraction: 0.5
+
+# Identical to cases/plate-unigas/study.yaml.
+sizing:
+  floor_m: 0.01
+  geo_fraction: 0.05
+  max_level: 6
+
+# Solver tests (runSolverTest.sh): plate-unigas's smoke mesh, short, 12 ranks.
+smoke:
+  case: Kn100_zD25
+  background_cell_size_m: 1.28
+  floor_m: 0.02
+  geo_fraction: 0.2
+  max_level: 6
+  plate_refinement_level: 4
+  transient_domain_transits: 1.0
+  sampling_domain_transits: 1.0
+  n_subdomains: 12

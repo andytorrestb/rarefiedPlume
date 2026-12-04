@@ -67,20 +67,22 @@ def render_boundaries_dict(case, settings) -> str:
     names = case.cfg.mesh.patch_names
     sp = cfg_view.gas.species_name
     t0 = ugf._num(exit_view.T0_K)
-    plate_t = ugf._num(case.cfg.plate.temperature_K)
+    plate = case.cfg.plate                 # None: a free-plume twin (no wall)
     lines = ugf._header(
         "boundariesDict",
-        "Cai's uniform drifting Maxwellian on the nozzle disk; the plate is a "
-        "fully diffuse wall at its temperature; every open patch deletes the "
-        "particles that cross it; the symmetry planes reflect specularly "
-        "(OpenFOAM's own tracking, so they have no entry).",
+        "Cai's uniform drifting Maxwellian on the nozzle disk; "
+        + ("the plate is a fully diffuse wall at its temperature; " if plate is not None
+           else "a free-plume twin, so no wall; ")
+        + "every open patch deletes the particles that cross it; the symmetry "
+        "planes reflect specularly (OpenFOAM's own tracking, so they have no entry).",
         "system")
     lines += ["uniGasPatchBoundaries", "("]
     for patch in (names["nozzle"], names["upstream_vacuum"], names["outer"]):
         lines += ugf._patch_boundary(patch, "uniGasDeletionPatch", ["allSpecies        yes;"])
-    lines += ugf._patch_boundary(names["plate"], "uniGasDiffuseWallPatch",
-                                 ["velocity          (0 0 0);",
-                                  f"temperature       {plate_t};"])
+    if plate is not None:
+        lines += ugf._patch_boundary(names["plate"], "uniGasDiffuseWallPatch",
+                                     ["velocity          (0 0 0);",
+                                      f"temperature       {ugf._num(plate.temperature_K)};"])
     lines += [");", "", "uniGasGeneralBoundaries", "("]
     lines += [
         "    boundary",
@@ -126,6 +128,18 @@ def render_decompose_par_dict(cfg) -> str:
     return "\n".join(out) + "\n"
 
 
+def _field_properties(case_dir: Path, cfg_view, run_view, settings) -> str:
+    """The first family's ``fieldPropertiesDict``, plus the ``uniGasPlateDiagnostics``
+    entry when ``case.yaml`` has a ``plate_diagnostics`` section."""
+    import yaml
+    from plumetools.plateugf import diagdict
+    text = ugf.render_field_properties_dict(cfg_view, run_view, settings)
+    raw = yaml.safe_load((case_dir / "case.yaml").read_text(encoding="utf-8")) or {}
+    if raw.get(diagdict.SECTION):
+        text = diagdict.append_entry(text, raw, run_view.end_time_s - run_view.average_start_s)
+    return text
+
+
 def write_case_dictionaries(case, settings) -> list[Path]:
     """Write the mesh setup and every uniGasFoam dictionary of ``case``."""
     case_dir = Path(case.case_dir)
@@ -136,7 +150,7 @@ def write_case_dictionaries(case, settings) -> list[Path]:
     texts = {
         constant / "uniGasProperties": ugf.render_uni_gas_properties(cfg_view, run_view, settings),
         system / "boundariesDict": render_boundaries_dict(case, settings),
-        system / "fieldPropertiesDict": ugf.render_field_properties_dict(cfg_view, run_view, settings),
+        system / "fieldPropertiesDict": _field_properties(case_dir, cfg_view, run_view, settings),
         system / "uniGasInitialisationDict": ugf.render_initialisation_dict(cfg_view),
         system / "hybridDecompositionDict": ugf.render_hybrid_decomposition_dict(run_view, settings),
         system / "chemReactDict": ugf.render_chem_react_dict(),

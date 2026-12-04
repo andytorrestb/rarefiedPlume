@@ -142,6 +142,80 @@ def case_config(template: dict, planned: PlannedCase, sizing_cfg: dict,
     return cfg
 
 
+def diagnostics_section(diag: dict, cfg: dict, *, twin: bool) -> dict:
+    """``case.yaml``'s ``plate_diagnostics`` (:mod:`plumetools.plateugf.diagdict`): the
+    study's ``diagnostics`` block plus this case's wall patch, planes and bands, all
+    from the plate's dimensions. A twin samples a virtual plane at x = H; a plate
+    case samples its wall."""
+    plate = cfg["plate"]
+    half_y, half_z = 0.5 * float(plate["size_y_m"]), 0.5 * float(plate["size_z_m"])
+    section = {
+        "wall_patch": None if twin else cfg["mesh"].get("patch_names", {}).get("plate", "plate"),
+        "backflow_patch": diag.get("backflow_patch", "nozzle"),
+        "origin_m": [float(v) for v in diag.get("origin_m", [0.0, 0.0, 0.0])],
+        "sphere_radii_m": [float(r) for r in diag["sphere_radii_m"]],
+        "n_theta_bins": int(diag["n_theta_bins"]),
+        "theta_max_deg": float(diag["theta_max_deg"]),
+        "planes": ([{"x_m": float(plate["standoff_m"]), "half_y_m": half_y, "half_z_m": half_z}]
+                   if twin else []),
+        "bands_y": [0.0, half_y, int(diag["n_bands_y"])],
+        "bands_z": [0.0, half_z, int(diag["n_bands_z"])],
+        "n_cos_bins": int(diag["n_cos_bins"]),
+        "block_interval_s": diag.get("block_interval_s"),
+        "flush_rows": int(diag.get("flush_rows", 2000)),
+        "surface_clearance_fraction": float(diag.get("surface_clearance_fraction", 0.5)),
+    }
+    return section
+
+
+def twin_name(plate_case_name: str) -> str:
+    """``Kn100_zD25`` -> ``Kn100_free``."""
+    return plate_case_name.rsplit("_zD", 1)[0] + "_free"
+
+
+def free_twin_config(plate_cfg: dict) -> dict:
+    """The plate-free twin of a plate case (spec §6): the same domain, cones, weight
+    and legs; ``plate: null``; the plate's refinement level kept as a box of the
+    plate's size (the modelled quarter) so the mesh at x = H matches; diagnostics
+    on a virtual plane at x = H instead of the wall."""
+    cfg = yaml.safe_load(yaml.safe_dump(plate_cfg))
+    plate = cfg["plate"]
+    x0 = float(plate["standoff_m"])
+    cfg["mesh"]["refinement_regions"] = list(cfg["mesh"]["refinement_regions"]) + [{
+        "name": "virtualPlate", "level": int(cfg["mesh"]["plate_refinement_level"]),
+        "shape": "box", "x_min_m": x0, "x_max_m": x0 + float(plate["thickness_m"]),
+        "y_min_m": 0.0, "y_max_m": 0.5 * float(plate["size_y_m"]),
+        "z_min_m": 0.0, "z_max_m": 0.5 * float(plate["size_z_m"])}]
+    name = cfg["meta"]["case_name"]
+    cfg["meta"].update({"case_name": twin_name(name), "twin_of": name})
+    if "plate_diagnostics" in cfg:
+        cfg["plate_diagnostics"].update({
+            "wall_patch": None,
+            "planes": [{"x_m": x0, "half_y_m": 0.5 * float(plate["size_y_m"]),
+                        "half_z_m": 0.5 * float(plate["size_z_m"])}]})
+    cfg["plate"] = None
+    return cfg
+
+
+def _with_twins(study: dict, configs: list[tuple[PlannedCase, dict]]) -> list[tuple[PlannedCase, dict]]:
+    """Add ``plate_diagnostics`` to every case and, with ``free_twins``, a twin of
+    each case at ``twin_standoff_over_D`` (after all the plate cases)."""
+    diag = study.get("diagnostics")
+    if diag:
+        for _, cfg in configs:
+            cfg["plate_diagnostics"] = diagnostics_section(diag, cfg, twin=False)
+    twins_cfg = study.get("free_twins")
+    if not twins_cfg:
+        return configs
+    zd = int(twins_cfg.get("twin_standoff_over_D", 25))
+    twins = []
+    for p, cfg in configs:
+        if p.standoff_over_D == zd:
+            tcfg = free_twin_config(cfg)
+            twins.append((PlannedCase(**{**asdict(p), "name": tcfg["meta"]["case_name"]}), tcfg))
+    return configs + twins
+
+
 def write_case(family_root: Path, case_dir: Path, cfg: dict, study: dict) -> Path:
     if has_solver_output(case_dir):
         raise GenerationError(
@@ -198,15 +272,16 @@ def generate(family_root: Path, *, dry_run: bool = False, only: list[str] | None
     family_root = Path(family_root)
     study = load_study(family_root)
     template = _template(family_root, study)
-    planned = [p for p in plan_cases(study, template) if not only or p.name in only]
+    every = _with_twins(study, [(p, case_config(template, p, study.get("sizing") or {}))
+                                for p in plan_cases(study, template)])
+    planned = [(p, cfg) for p, cfg in every if not only or p.name in only]
     if only and len(planned) != len(set(only)):
-        unknown = sorted(set(only) - {p.name for p in planned})
+        unknown = sorted(set(only) - {p.name for p, _ in planned})
         raise GenerationError(f"unknown case(s) {unknown}")
     cases_dir = family_root / study.get("cases_dir", "Cases")
     scratch = Path(tempfile.mkdtemp(prefix="plate-unigas-")) if dry_run else None
     entries, dirs = [], []
-    for p in planned:
-        cfg = case_config(template, p, study.get("sizing") or {})
+    for p, cfg in planned:
         case_dir = (scratch if dry_run else cases_dir) / p.name
         if dry_run:
             case_dir.mkdir(parents=True)
@@ -249,6 +324,9 @@ def _stage_coarse(family_root: Path, case: str, dsmc: dict, subdir: str, note: s
         "floor_m": smoke["floor_m"], "geo_fraction": smoke["geo_fraction"],
         "max_level": smoke["max_level"]})
     cfg["meta"]["note"] = note
+    if study.get("diagnostics"):
+        return [write_case(family_root, family_root / subdir / p.name, c, study)
+                for p, c in _with_twins(study, [(planned, cfg)])]
     return write_case(family_root, family_root / subdir / planned.name, cfg, study)
 
 
@@ -260,6 +338,18 @@ def stage_smoke(family_root: Path) -> Path:
         {k: smoke[k] for k in ("transient_domain_transits", "sampling_domain_transits",
                                "n_subdomains")},
         "Smoke", "LAPTOP SMOKE RUN: coarse and short; proves the chain, not results.")
+
+
+def stage_tests(family_root: Path) -> list[Path]:
+    """Write ``Tests/<case>`` and its free twin: plate-diagnostics solver tests on the
+    smoke mesh (``runSolverTest.sh``), with the diagnostics entry."""
+    smoke = load_study(family_root)["smoke"]
+    out = _stage_coarse(
+        family_root, smoke["case"],
+        {k: smoke[k] for k in ("transient_domain_transits", "sampling_domain_transits",
+                               "n_subdomains")},
+        "Tests", "SOLVER TEST: smoke mesh, short; proves the diagnostics chain, not results.")
+    return out if isinstance(out, list) else [out]
 
 
 def stage_prototype(family_root: Path, case: str) -> Path:

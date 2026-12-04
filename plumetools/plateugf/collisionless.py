@@ -64,6 +64,12 @@ class Model:
         self.n0 = float(es.number_density_per_m3)
         self.radius_m = 0.5 * float(es.diameter_m)
         self.speed_ratio = float(es.speed_ratio)
+        self._table = None
+        self.has_plate = plate is not None
+        if not self.has_plate:
+            # A free-plume twin (plate: null): Cai's plume alone, no shadow, no plate gas.
+            self.standoff_m = math.inf
+            return
         self.standoff_m = float(plate.standoff_m)
         self.half_y_m, self.half_z_m = 0.5 * float(plate.size_y_m), 0.5 * float(plate.size_z_m)
         ny = max(1, int(round(2.0 * self.half_y_m / patch_m)))
@@ -103,6 +109,8 @@ class Model:
             self._table = t = sizing.density_table(1.05 * x_need + 1.0, 1.05 * rho_need + 1.0,
                                                    self.radius_m, self.speed_ratio)
         n = self.n0 * t.n_ratio(x, rho)
+        if not self.has_plate:
+            return n
         s = self.standoff_m
         with np.errstate(divide="ignore", invalid="ignore"):
             shadow = (x > s) & (y * s / x < self.half_y_m) & (z * s / x < self.half_z_m)
@@ -129,6 +137,8 @@ class Model:
         ``GRID_MAX_POINTS`` points are in front of the plate).
         """
         points = np.atleast_2d(np.asarray(points, float))
+        if not self.has_plate:
+            return np.zeros(len(points))
         h = self.standoff_m - points[:, 0]
         front = np.flatnonzero(h > 0.0)
         out = np.zeros(len(points))
