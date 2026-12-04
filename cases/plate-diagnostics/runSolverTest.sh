@@ -12,6 +12,7 @@
 #     msub -v TEST=history+blocks,CASES="Kn100_zD25 Kn100_free" runSolverTest.sh
 #     msub -v TEST=restart,CASES=Kn100_zD25 runSolverTest.sh     # the restart test
 #     msub -v TEST=overhead,CASES=Kn100_zD25 runSolverTest.sh    # cost of the sampling
+#     msub -v TEST=verify-near,CASES=Kn100_free runSolverTest.sh # the parcel skip is exact
 #
 # Variables: CASES (default "Kn100_zD25 Kn100_free"), TEST (diag-check tests joined
 # by "+": msub -v splits its argument on commas), TRANSITS (default 2 = the whole
@@ -85,7 +86,31 @@ print(f"    overhead {100 * (d / n - 1):+.1f} % (diag {d:.0f} s, nodiag {n:.0f} 
 PY
 }
 
+verify_near() {   # verify_near <case>: no skipped parcel would have crossed
+    local dir=Tests/${1}_verify
+    rm -rf "$dir" && cp -r "Tests/$1" "$dir" || return 1
+    (
+        cd "$dir" || exit 1
+        ./Allclean > /dev/null || exit 1
+        rm -rf postProcessing output.log error.log log.uniGasFoam
+        python -m plumetools.plateugf setup . > log.setup.test 2>&1 || exit 1
+        sed -i 's/^\( *\)surfaceClearanceFraction\(.*\)$/&\n\1verifyNear true;/' system/fieldPropertiesDict
+        grep -q "verifyNear true" system/fieldPropertiesDict || { echo "verifyNear not set" >&2; exit 1; }
+        run_to "$TRANSITS" || exit 1
+        grep "verifyNear:" log.uniGasFoam | tail -3
+        n=$(grep -c "verifyNear:" log.uniGasFoam)
+        bad=$(grep "verifyNear:" log.uniGasFoam | grep -vc "verifyNear: 0 crossing")
+        [ "$n" -gt 0 ] && [ "$bad" -eq 0 ] || { echo "verifyNear: $bad of $n report(s) non-zero" >&2; exit 1; }
+    )
+}
+
 for case in $CASES; do
+    if [ "$TEST" = verify-near ]; then
+        printf '\n### %s (verify-near)\n' "$case"
+        verify_near "$case" || fail "$case: verify-near"
+        [ "$STATUS" -eq 0 ] || break
+        continue
+    fi
     if [ "$TEST" = overhead ]; then
         printf '\n### %s (overhead)\n' "$case"
         overhead "$case" || fail "$case: overhead"
@@ -107,6 +132,8 @@ for case in $CASES; do
             latest=$(ls -d processor0/[0-9]* | sed 's#processor0/##' | sort -g | tail -1)
             printf '>>> forced re-split at t = %s\n' "$latest"
             reconstructPar -latestTime > log.reconstructPar.test 2>&1 || exit 1
+            # decomposeParDict balances <t>/decompositionWeight, as Allrun's re-split does
+            python -m plumetools.plateugf weights . --time "$latest" > log.weights.test 2>&1 || exit 1
             decomposePar -force -latestTime > log.decomposePar.test 2>&1 || exit 1
             run_to 3 || exit 1
             checks restart,identity,wall-identity-raw
