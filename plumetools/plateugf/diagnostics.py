@@ -64,6 +64,7 @@ def _raw(case_dir: Path) -> dict:
 
 
 def _window_blocks(blocks: pd.DataFrame, t0: float) -> pd.DataFrame:
+    t0 = diagio.snap_time(pd.DataFrame({"t": blocks["tStart"]}), t0)
     return blocks[blocks["tStart"] >= t0 * (1 - diagio.TIME_RTOL)]
 
 
@@ -105,7 +106,7 @@ def _block_sem(y: np.ndarray, times: pd.DataFrame) -> float:
 
 def _history_window(case_dir: Path, t0: float) -> pd.DataFrame:
     h = diagio.read_history(case_dir)
-    return h[h["t"] > t0 * (1 + diagio.TIME_RTOL)]
+    return h[h["t"] > diagio.snap_time(h, t0) * (1 + diagio.TIME_RTOL)]
 
 
 def _hist_rate(h: pd.DataFrame, column: str, factor: float, *, total: bool) -> dict:

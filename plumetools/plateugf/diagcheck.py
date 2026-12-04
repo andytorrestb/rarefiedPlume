@@ -55,6 +55,7 @@ def history_checks(h: pd.DataFrame) -> list[Result]:
 
 def window_mean(h: pd.DataFrame, column: str, t_start: float, t_end: float) -> float:
     """Δt-weighted mean of ``column`` over rows with t_start < t <= t_end."""
+    t_start, t_end = diagio.snap_time(h, t_start), diagio.snap_time(h, t_end)
     lo, hi = t_start * (1 + diagio.TIME_RTOL), t_end * (1 + diagio.TIME_RTOL)
     w = h[(h["t"] > lo) & (h["t"] <= hi)]
     if w.empty:

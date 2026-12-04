@@ -4,8 +4,9 @@ Each run segment (a solver start) writes ``postProcessing/plateDiagnostics/<star
 with ``history.dat`` (one globally reduced row per step) and ``blocks.dat`` (block sums
 of the angular, plane and spanwise tallies). A segment that crashed or ran out of
 walltime may have flushed rows past its last checkpoint; the next segment restarts
-from that checkpoint. So segment ``s`` contributes only rows with
-``t <= start(s+1)``, and for blocks the later segment wins: nothing is lost or
+from that checkpoint. So segment ``s`` contributes only rows before the first step
+of the next segment (steps are exact; directory names are rounded), and for blocks
+the later segment wins: nothing is lost or
 counted twice.
 
 Everything here is for the **modelled quarter** as the solver wrote it;
@@ -90,17 +91,31 @@ def _header(path: Path) -> dict[str, list[str]]:
     return head
 
 
-def _cutoffs(segs: list[Path]) -> list[float]:
-    """Rows of segment s are kept up to the next segment's start (inf for the last)."""
-    starts = [_key(s)[0] for s in segs]
-    return [starts[i + 1] for i in range(len(segs) - 1)] + [np.inf]
+def snap_time(h: pd.DataFrame, t: float, rtol: float = 1e-6) -> float:
+    """The history time a (possibly rounded) time names: the nearest row's exact t
+    when it lies within ``rtol`` of ``t``, else ``t`` unchanged.
+
+    Time directories carry only writePrecision digits (0.059749381 for a step at
+    t = 0.05974938115883391); a step is >= 1e-5 of t here, so 1e-6 is unambiguous.
+    """
+    if t <= 0.0 or h.empty:
+        return t
+    times = h["t"].to_numpy(float)
+    i = int(np.abs(times - t).argmin())
+    return float(times[i]) if abs(times[i] - t) <= rtol * t else t
 
 
 def read_history(case_dir: Path) -> pd.DataFrame:
-    """Every segment's rows, deduplicated across restarts, ordered by time."""
+    """Every segment's rows, deduplicated across restarts, ordered by time.
+
+    Segment s keeps the rows before the first step of the next segment that has
+    rows; the later segment wins.  Steps are exact, whereas the segment's directory
+    name carries only writePrecision digits of its start time (pilot job 87289: a
+    name 2.7e-9 below the true restart time dropped the last pre-restart row).
+    """
     segs = _need(case_dir, "history.dat")
-    parts = []
-    for seg, cut in zip(segs, _cutoffs(segs)):
+    frames = []
+    for seg in segs:
         path = seg / "history.dat"
         head = _header(path)
         if head.get("plateDiagnostics") != ["history", "v1"]:
@@ -109,10 +124,19 @@ def read_history(case_dir: Path) -> pd.DataFrame:
         if head.get("columns") != HISTORY_COLUMNS:
             raise ValueError(f"{path}: unexpected columns {head.get('columns')}")
         df = pd.read_csv(path, sep=r"\s+", comment="#", header=None, names=HISTORY_COLUMNS)
-        if np.isfinite(cut):
-            df = df[df["t"] <= cut * (1 + TIME_RTOL)]
-        parts.append(df.assign(segment=seg.name))
-    out = pd.concat(parts, ignore_index=True)
+        frames.append(df.assign(segment=seg.name))
+    parts, next_step, next_start = [], np.inf, np.inf
+    for seg, df in zip(reversed(segs), reversed(frames)):
+        if np.isfinite(next_step):
+            df = df[df["step"] < next_step]
+        elif np.isfinite(next_start):
+            # Every later segment is empty: fall back to its (rounded) start time.
+            df = df[df["t"] <= next_start * (1 + 1e-6)]
+        parts.append(df)
+        if len(df):
+            next_step = min(next_step, df["step"].min())
+        next_start = _key(seg)[0]
+    out = pd.concat(parts[::-1], ignore_index=True)
     return out.sort_values("t", kind="stable").reset_index(drop=True)
 
 

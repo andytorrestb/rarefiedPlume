@@ -84,3 +84,14 @@ def test_window_excludes_a_boundary_step_printed_rounded_up():
     start = 0.0108635238470607
     h = pd.DataFrame({"t": [0.01086352385, 0.0108735], "dt": [1e-5, 1e-5], "Q": [100.0, 1.0]})
     assert diagcheck.window_mean(h, "Q", start, 0.02) == 1.0
+
+
+def test_window_includes_the_step_a_rounded_end_directory_names():
+    """The averaging window ends at a field time directory, named with only
+    writePrecision digits (0.059749381 for t = 0.05974938115883391): that step
+    belongs to the window."""
+    import pandas as pd
+    from plumetools.plateugf import diagcheck
+    h = pd.DataFrame({"t": [0.0597449681006130, 0.05974938115883391, 0.059753796115077],
+                      "dt": [1e-5, 1e-5, 1e-5], "Q": [1.0, 3.0, 100.0]})
+    assert diagcheck.window_mean(h, "Q", 0.05974, 0.059749381) == 2.0

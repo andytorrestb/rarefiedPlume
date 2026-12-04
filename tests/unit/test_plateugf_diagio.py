@@ -17,7 +17,7 @@ def _history_text(rows, version="v1") -> str:
             "# columns " + " ".join(COLUMNS),
             "# kinds " + " ".join(diagio.HISTORY_KINDS),
             "# units " + " ".join(diagio.HISTORY_UNITS)]
-    body = [" ".join(f"{v:.10g}" for v in row) for row in rows]
+    body = [" ".join(f"{v:.16g}" for v in row) for row in rows]
     return "\n".join(head + body) + "\n"
 
 
@@ -98,3 +98,23 @@ def test_multiplicity_from_case_yaml(tmp_path):
     write_case_yaml(tmp_path / "b", ())
     assert diagio.symmetry_multiplicity(tmp_path / "a") == 4
     assert diagio.symmetry_multiplicity(tmp_path / "b") == 1
+
+
+def test_segment_cut_ignores_rounded_directory_name(tmp_path):
+    # OpenFOAM names the restart directory with writePrecision digits: here
+    # 0.059749381 for a checkpoint at t = 0.05974938115883391 (pilot job 87289).
+    # The last pre-restart row must survive; the cut is by step, not by the name.
+    t = [0.0597449681006130, 0.05974938115883391, 0.059753796115077, 0.05975821123015401]
+    write_segment(tmp_path, "0", [_row(13252, t[0]), _row(13253, t[1]), _row(13254, t[2])])
+    write_segment(tmp_path, "0.059749381", [_row(13254, t[2], Q=5.0), _row(13255, t[3], Q=5.0)])
+    df = diagio.read_history(tmp_path)
+    assert df["step"].tolist() == [13252, 13253, 13254, 13255]
+    assert df.loc[df["step"] == 13254, "Q"].item() == 5.0
+
+
+def test_snap_time_to_row_named_by_rounded_directory():
+    import pandas as pd
+    h = pd.DataFrame({"t": [0.0597449681006130, 0.05974938115883391, 0.059753796115077]})
+    assert diagio.snap_time(h, 0.059749381) == 0.05974938115883391
+    assert diagio.snap_time(h, 0.0597475) == 0.0597475          # between rows: unchanged
+    assert diagio.snap_time(h, 0.0) == 0.0
