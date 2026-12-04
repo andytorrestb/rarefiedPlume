@@ -331,7 +331,20 @@ def build_parser() -> argparse.ArgumentParser:
     diag_compare.add_argument("--out", type=Path,
                               help="default: <study>/results/diagnostics/<Kn>/ beside Cases/")
     diag_compare.add_argument("--no-figures", action="store_true")
+    diag_reproduce = diag_steps.add_parser("reproduce", help="acceptance A0 (read-only)")
+    diag_reproduce.add_argument("case_dir", type=Path)
     return parser
+
+
+def diagnostics_reproduce(case_dir: Path) -> int:
+    """``diagnostics reproduce``: A0 table; exit 1 unless every stored load is reproduced."""
+    from plumetools.plateugf import diagnostics
+    result = diagnostics.reproduce_existing(case_dir)
+    print(f"{case_dir} (time {result['time']})")
+    for name, (stored, now, rel) in result["items"].items():
+        print(f"    {name:<22} stored {stored:.10g}  recomputed {now:.10g}  rel {rel:.1e}")
+    print(f"    ok: {str(result['ok']).lower()}")
+    return 0 if result["ok"] else 1
 
 
 def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
@@ -356,6 +369,8 @@ def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
+    if args.step == "diagnostics" and args.diag_step == "reproduce":
+        return diagnostics_reproduce(args.case_dir)
     if args.step == "diagnostics":
         return diagnostics_compare(args.free_dir, args.plate_dir, args.out, not args.no_figures)
     if args.step == "diag-check":
