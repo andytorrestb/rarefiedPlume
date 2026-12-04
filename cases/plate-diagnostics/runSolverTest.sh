@@ -82,7 +82,8 @@ PY
             t0=$(date +%s)
             run_to "$TRANSITS" || exit 1
             t1=$(date +%s)
-            cpu=$(grep ExecutionTime log.uniGasFoam | awk '{s=$3} END {print s}')
+            # rank-0 solver CPU summed over the legs (each mpirun restarts the clock)
+            cpu=$(awk '/^ExecutionTime/ {last=$3} /^End/ {s+=last; last=0} END {print s+last}' log.uniGasFoam)
             echo "$variant $((t1 - t0)) $cpu" >> "../${1}_overhead.txt"
         ) || return 1
     done
@@ -90,12 +91,14 @@ PY
 import sys
 rows = [l.split() for l in open(sys.argv[1]) if l.strip()]
 for v, wall, cpu in rows:
-    print(f"    {v:<7} wall {float(wall):7.0f} s   cpu (rank 0, last leg) {float(cpu):7.0f} s")
-d = [float(w) for v, w, _ in rows if v == "diag"]
-n = [float(w) for v, w, _ in rows if v == "nodiag"]
-if d and n:
-    print(f"    overhead {100 * (sum(d) / len(d) / (sum(n) / len(n)) - 1):+.1f} % (mean diag wall"
-          f" vs nodiag); diag spread {100 * (max(d) - min(d)) / min(d):.1f} %")
+    print(f"    {v:<7} wall {float(wall):7.0f} s   solver cpu (rank 0, all legs) {float(cpu):8.2f} s")
+for k, name in ((1, "job wall"), (2, "solver cpu")):
+    d = [float(r[k]) for r in rows if r[0] == "diag"]
+    n = [float(r[k]) for r in rows if r[0] == "nodiag"]
+    if d and n:
+        print(f"    overhead ({name}) {100 * (sum(d) / len(d) / (sum(n) / len(n)) - 1):+.1f} %;"
+              f" spread diag {100 * (max(d) - min(d)) / min(d):.1f} %,"
+              f" nodiag {100 * (max(n) - min(n)) / min(n):.1f} %")
 PY
 }
 
