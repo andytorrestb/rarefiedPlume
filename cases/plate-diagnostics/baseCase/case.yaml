@@ -20,7 +20,7 @@ meta:
   study: Plate-load discrepancy diagnostics (in-run sampling) on uniGasFoam hybrid USP-DSMC
   solver: uniGasFoam hybrid USP-DSMC
   unigas_branch: feat/plate-diagnostics
-  unigas_commit: 764f2d3144a64e7444b7a5ff6253da533a58d1a9   # runBuild.sh writes the built commit here
+  unigas_commit: c1a7cf8201837bdd50e769c7495974d50d36bce3   # runBuild.sh writes the built commit here
   # the generator adds case_name, kn_case, knudsen, standoff_over_D
 
 # --- the nozzle exit: Cai's thruster ------------------------------------------
