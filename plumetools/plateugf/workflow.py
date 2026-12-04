@@ -320,12 +320,18 @@ def build_parser() -> argparse.ArgumentParser:
     weights_step = steps.add_parser("weights")
     weights_step.add_argument("case_dir", type=Path)
     weights_step.add_argument("--time", default="0")
+    diag_check = steps.add_parser("diag-check", help="checks on plateDiagnostics output (solver tests)")
+    diag_check.add_argument("case_dir", type=Path)
+    diag_check.add_argument("--test", required=True)
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
+    if args.step == "diag-check":
+        from plumetools.plateugf import diagcheck
+        return diagcheck.main([str(args.case_dir), "--test", args.test])
     if args.step == "describe":
         return describe(args.case_dir)
     if args.step == "setup":
