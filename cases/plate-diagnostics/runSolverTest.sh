@@ -22,10 +22,10 @@
 # (default "diag nodiag diag") one after another, each on a cleaned copy of the case
 # (Tests/<case>_ovh_<k>_<variant>; nodiag has no plate_diagnostics section), and
 # prints wall and CPU times, the overhead and the spread of the repeated diag run.
-# TEST=restart instead runs the restart sequence (plan Task 7): to 1 transit, on to
-# 2 (12 ranks), then on to 3 on 8 ranks -- Allrun's re-split path (reconstruct, then
-# decompose on measured weights) -- then diag-check restart, identity and
-# wall-identity-raw. Exits non-zero on the first failure.
+# TEST=restart instead runs the restart sequence (plan Task 7): to 1 transit on 12
+# ranks; on to 1.5 on 8 ranks (Allrun's re-split path: reconstruct, decompose); on to
+# 2 (a plain restart); then diag-check restart, identity and wall-identity-raw.
+# Exits non-zero on the first failure.
 if [ -z "${PBS_O_WORKDIR:-}" ]; then
     printf 'FAILED: PBS_O_WORKDIR is not set. Submit with msub from cases/plate-diagnostics\n' >&2
     exit 1
@@ -165,12 +165,16 @@ for case in $CASES; do
         if [ "$TEST" = restart ]; then
             ./Allclean > /dev/null || exit 1          # from t = 0; the mesh is kept
             rm -rf postProcessing output.log error.log log.uniGasFoam
-            run_to 1 && run_to 2 || exit 1
-            # Leg 3 on another rank count: Allrun's own path reconstructs and
-            # re-decomposes the resume time on measured weights (REBALANCE_HOURS on),
-            # so the checkpoint is restored onto a different decomposition.
+            # 0 -> 1 transit (startup leg) on 12 ranks; then a re-split onto 8 ranks
+            # at the start of the sampling leg (Allrun's own path: reconstruct, then
+            # decompose) to 1.5; then a plain restart, same 8 ranks, to 2.
+            # The re-split is at 1 transit, before averages accumulate: Allrun's
+            # rank-count change copies processor0's uniGasVolFields state to every
+            # rank, which is only safe while that state is not yet in use.
+            run_to 1 || exit 1
             printf '>>> re-split: resume on 8 ranks\n'
-            run_to 3 8 1000 || exit 1
+            run_to 1.5 8 1000 || exit 1
+            run_to 2 8 || exit 1
             grep -E "rebalance|decompos" output.log | tail -4
             checks restart,identity,wall-identity-raw
         else
