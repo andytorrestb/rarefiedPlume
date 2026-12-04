@@ -125,3 +125,11 @@ def test_spanwise_matches_half_plate():
     last = df[df["axis"] == "y"].iloc[-1]
     assert last["cumfrac_sim"] == pytest.approx(1.0) and last["cumfrac_cai"] == pytest.approx(1.0)
     assert np.all(np.diff(df[df["axis"] == "y"]["s_m"]) > 0)
+
+
+def test_history_window_excludes_boundary_step_rounded_up(tmp_path):
+    t0 = 0.0108635238470607
+    rows = [{"step": 1, "t": 0.01086352385, "dt": 1e-5, "mIncUp": 1.0, "QUp": 100.0, "mInj": 1.0},
+            {"step": 2, "t": 0.0108735, "dt": 1e-5, "mIncUp": 1.0, "QUp": 1.0, "mInj": 1.0}]
+    case = _case(tmp_path, "plate", blocks=[], rows=rows)
+    assert diagnostics.heat_budget(case, t0=t0, cai=False)["Q"] == pytest.approx(4.0)

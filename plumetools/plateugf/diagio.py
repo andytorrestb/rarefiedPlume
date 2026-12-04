@@ -23,6 +23,11 @@ import numpy as np
 import pandas as pd
 import yaml
 
+#: Relative tolerance of every time boundary. Times may be printed to 10 digits, so
+#: a step ending ON a boundary can read up to 5e-11 t past it; the next real step
+#: is ~1e-3 t later.
+TIME_RTOL = 1e-9
+
 HISTORY_COLUMNS = ["step", "t", "dt", "mInj", "mBackflow", "mInc", "Ein", "Eout", "Q",
                    "Fx", "Fy", "Fz", "mIncUp", "QUp", "FxUp", "ShearAbsUp",
                    "FxHalfY", "MHalfY", "FxHalfZ", "MHalfZ", "nParcels", "nGuardViolations"]
@@ -105,7 +110,7 @@ def read_history(case_dir: Path) -> pd.DataFrame:
             raise ValueError(f"{path}: unexpected columns {head.get('columns')}")
         df = pd.read_csv(path, sep=r"\s+", comment="#", header=None, names=HISTORY_COLUMNS)
         if np.isfinite(cut):
-            df = df[df["t"] <= cut + 1e-12 * max(1.0, abs(cut))]
+            df = df[df["t"] <= cut * (1 + TIME_RTOL)]
         parts.append(df.assign(segment=seg.name))
     out = pd.concat(parts, ignore_index=True)
     return out.sort_values("t", kind="stable").reset_index(drop=True)

@@ -64,7 +64,7 @@ def _raw(case_dir: Path) -> dict:
 
 
 def _window_blocks(blocks: pd.DataFrame, t0: float) -> pd.DataFrame:
-    return blocks[blocks["tStart"] >= t0 - 1e-12 * max(1.0, abs(t0))]
+    return blocks[blocks["tStart"] >= t0 * (1 - diagio.TIME_RTOL)]
 
 
 def _block_time(blocks: pd.DataFrame) -> pd.DataFrame:
@@ -105,7 +105,7 @@ def _block_sem(y: np.ndarray, times: pd.DataFrame) -> float:
 
 def _history_window(case_dir: Path, t0: float) -> pd.DataFrame:
     h = diagio.read_history(case_dir)
-    return h[h["t"] > t0 + 1e-12 * max(1.0, abs(t0))]
+    return h[h["t"] > t0 * (1 + diagio.TIME_RTOL)]
 
 
 def _hist_rate(h: pd.DataFrame, column: str, factor: float, *, total: bool) -> dict:
@@ -119,6 +119,15 @@ def _hist_rate(h: pd.DataFrame, column: str, factor: float, *, total: bool) -> d
     b = diagstats.batch_means(t, dt, y, t0=float(t[0] - dt[0]), n_batches=N_BATCHES)
     sem = b["sem"] if b["n"] >= diagstats.MIN_BATCHES else math.nan
     return {"mean": float((y * dt).sum() / dt.sum()), "sem": sem}
+
+
+def _div(a: float, b: float) -> float:
+    """a / b, NaN when b is zero or either is NaN (e.g. no wall hits in the window)."""
+    return a / b if b and math.isfinite(a) and math.isfinite(b) else math.nan
+
+
+def _log(x: float) -> float:
+    return math.log(x) if math.isfinite(x) and x > 0 else math.nan
 
 
 def _ratio_sem(a: float, sa: float, b: float, sb: float) -> float:
@@ -235,17 +244,17 @@ def capture(free_dir: Path, plate_dir: Path, *, t0_free: float, t0_plate: float,
         "mdot_inj_free": inj_f["mean"], "mdot_inj_plate": inj_p["mean"],
         "mdot_inj_cai": cai["mdot_inj"] if cai else math.nan,
         "f_cai": f_cai,
-        "f_free_fwd": fwd["mean"] / inj_f["mean"],
+        "f_free_fwd": _div(fwd["mean"], inj_f["mean"]),
         "f_free_fwd_sem": _ratio_sem(fwd["mean"], fwd["sem"], inj_f["mean"], inj_f["sem"]),
-        "f_free_net": (fwd["mean"] - bwd["mean"]) / inj_f["mean"],
-        "f_plate_inc": inc["mean"] / inj_p["mean"],
+        "f_free_net": _div(fwd["mean"] - bwd["mean"], inj_f["mean"]),
+        "f_plate_inc": _div(inc["mean"], inj_p["mean"]),
         "f_plate_inc_sem": _ratio_sem(inc["mean"], inc["sem"], inj_p["mean"], inj_p["sem"]),
     }
-    out["plate_over_free"] = out["f_plate_inc"] / out["f_free_fwd"]
+    out["plate_over_free"] = _div(out["f_plate_inc"], out["f_free_fwd"])
     out["plate_over_free_sem"] = _ratio_sem(out["f_plate_inc"], out["f_plate_inc_sem"],
                                             out["f_free_fwd"], out["f_free_fwd_sem"])
-    out["plate_over_cai"] = out["f_plate_inc"] / f_cai if cai else math.nan
-    out["free_over_cai"] = out["f_free_fwd"] / f_cai if cai else math.nan
+    out["plate_over_cai"] = _div(out["f_plate_inc"], f_cai)
+    out["free_over_cai"] = _div(out["f_free_fwd"], f_cai)
     return out
 
 
@@ -263,25 +272,25 @@ def heat_budget(plate_dir: Path, *, t0: float, cai: dict | bool = True) -> dict:
     mdot = _hist_rate(h, "mIncUp", mult, total=True)
     q = _hist_rate(h, "QUp", mult, total=False)
     out = {"mdot_inc": mdot["mean"], "mdot_inc_sem": mdot["sem"], "Q": q["mean"], "Q_sem": q["sem"],
-           "e_net": q["mean"] / mdot["mean"],
+           "e_net": _div(q["mean"], mdot["mean"]),
            "e_net_sem": _ratio_sem(q["mean"], q["sem"], mdot["mean"], mdot["sem"])}
     whole = {name: _hist_rate(h, col, mult, total=tot)
              for name, col, tot in (("mdot_inc", "mInc", True), ("Edot_in", "Ein", True),
                                     ("Edot_out", "Eout", True), ("Q", "Q", False))}
     out["whole"] = {k: v["mean"] for k, v in whole.items()} | {f"{k}_sem": v["sem"] for k, v in whole.items()}
-    out["whole"]["e_net"] = out["whole"]["Q"] / out["whole"]["mdot_inc"]
+    out["whole"]["e_net"] = _div(out["whole"]["Q"], out["whole"]["mdot_inc"])
     if cai is True:
         raw = _raw(plate_dir)
         p = raw["plate"]
         cai = cai_rectangle(plate_dir, float(p["standoff_m"]), 0.5 * float(p["size_y_m"]),
                             0.5 * float(p["size_z_m"]), float(p.get("temperature_K", 300.0)))
     if cai:
-        e_cai = cai["Q"] / cai["mdot_inc"]
+        e_cai = _div(cai["Q"], cai["mdot_inc"])
         out.update({"mdot_inc_cai": cai["mdot_inc"], "Q_cai": cai["Q"], "e_net_cai": e_cai,
-                    "ln_ratio_mdot": math.log(out["mdot_inc"] / cai["mdot_inc"]),
-                    "ln_ratio_e": math.log(out["e_net"] / e_cai)})
+                    "ln_ratio_mdot": _log(_div(out["mdot_inc"], cai["mdot_inc"])),
+                    "ln_ratio_e": _log(_div(out["e_net"], e_cai))})
         out["ln_ratio_Q"] = out["ln_ratio_mdot"] + out["ln_ratio_e"]
-        out["ln_ratio_Q_direct"] = math.log(out["Q"] / cai["Q"])
+        out["ln_ratio_Q_direct"] = _log(_div(out["Q"], cai["Q"]))
     return out
 
 

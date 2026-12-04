@@ -11,7 +11,7 @@ exits 1 if any failed.
   ``MHalfY`` equals the same quantity from the run's averaged plate fields
   (``fD_Ar``, ``surfaceHeatTransfer_Ar``: the same wall events), to 1e-6.
 * ``wall-identity-raw``: per row, ``Q dt == Ein - Eout`` (the solver's own heat
-  bookkeeping against the new incident/reflected tallies), to 1e-9.
+  bookkeeping against the new incident/reflected tallies), to 1e-9 of max(Ein, Eout).
 * ``blocks``: the block sums equal the row sums (incident mass, injected mass).
 * ``restart``: ``history`` and ``blocks`` across several segments.
 
@@ -55,8 +55,8 @@ def history_checks(h: pd.DataFrame) -> list[Result]:
 
 def window_mean(h: pd.DataFrame, column: str, t_start: float, t_end: float) -> float:
     """Δt-weighted mean of ``column`` over rows with t_start < t <= t_end."""
-    tol = 1e-12 * max(1.0, abs(t_end))
-    w = h[(h["t"] > t_start + tol) & (h["t"] <= t_end + tol)]
+    lo, hi = t_start * (1 + diagio.TIME_RTOL), t_end * (1 + diagio.TIME_RTOL)
+    w = h[(h["t"] > lo) & (h["t"] <= hi)]
     if w.empty:
         return float("nan")
     return float((w[column] * w["dt"]).sum() / w["dt"].sum())
@@ -75,11 +75,14 @@ def identity(h: pd.DataFrame, *, t_start: float, t_end: float, field: dict) -> l
 def row_energy_identity(h: pd.DataFrame) -> list[Result]:
     q_dt = (h["Q"] * h["dt"]).to_numpy(float)
     net = (h["Ein"] - h["Eout"]).to_numpy(float)
-    scale = np.maximum(np.abs(q_dt), np.abs(net))
+    # The scale is the operands, not the net: Ein ~ Eout on an accommodating wall,
+    # so the net cancels and relative to it any rounding would be amplified.
+    scale = np.maximum.reduce([np.abs(q_dt), np.abs(h["Ein"].to_numpy(float)),
+                               np.abs(h["Eout"].to_numpy(float))])
     rel = np.divide(np.abs(q_dt - net), scale, out=np.zeros_like(scale), where=scale > 0)
     worst = int(np.argmax(rel)) if rel.size else 0
     return [("row_energy_identity", bool(rel.size == 0 or rel.max() <= ROW_RTOL),
-             f"max rel |Q dt - (Ein - Eout)| = {rel.max() if rel.size else 0:.2e}"
+             f"max |Q dt - (Ein - Eout)| / max(Ein, Eout) = {rel.max() if rel.size else 0:.2e}"
              + (f" at t = {h['t'].iloc[worst]:.10g}" if rel.size else ""))]
 
 
@@ -88,7 +91,7 @@ def block_checks(h: pd.DataFrame, blocks: pd.DataFrame) -> list[Result]:
     of a per-step total equal the row sum over the blocks' time span."""
     out = []
     t0, t1 = float(blocks["tStart"].min()), float(blocks["tEnd"].max())
-    rows = h[(h["t"] > t0) & (h["t"] <= t1 + 1e-12 * max(1.0, t1))]
+    rows = h[(h["t"] > t0 * (1 + diagio.TIME_RTOL)) & (h["t"] <= t1 * (1 + diagio.TIME_RTOL))]
     for tally, column in (("mInj", "mInj"), ("wallYmInc", "mInc")):
         b = float(blocks.loc[blocks["tally"] == tally, "value"].sum())
         r = float(rows[column].sum())

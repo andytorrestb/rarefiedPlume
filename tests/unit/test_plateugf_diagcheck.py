@@ -61,3 +61,26 @@ def test_row_energy_identity():
     assert _ok(diagcheck.row_energy_identity(h))["row_energy_identity"]
     h.loc[3, "Eout"] = 0.0
     assert not _ok(diagcheck.row_energy_identity(h))["row_energy_identity"]
+
+
+def test_row_energy_identity_scales_by_the_operands():
+    """Near-full accommodation: Ein ~ Eout, so the net cancels; rounding of the
+    operands (here 1e-11 of Ein) must not fail the identity, a real error must."""
+    import pandas as pd
+    from plumetools.plateugf import diagcheck
+    ein, eout, dt = 1.0, 0.999, 1e-3
+    ok = pd.DataFrame({"t": [dt], "dt": [dt], "Ein": [ein], "Eout": [eout],
+                       "Q": [(ein - eout) / dt * (1 + 1e-8)]})   # 1e-11 of Ein, 1e-8 of the net
+    assert diagcheck.row_energy_identity(ok)[0][1]
+    bad = ok.assign(Q=(ein - eout) / dt * (1 + 1e-4))            # 1e-7 of Ein
+    assert not diagcheck.row_energy_identity(bad)[0][1]
+
+
+def test_window_excludes_a_boundary_step_printed_rounded_up():
+    """The last startup step ends at average_start; at 10 printed digits its t can
+    round to just above it, and it must still be outside the sampling window."""
+    import pandas as pd
+    from plumetools.plateugf import diagcheck
+    start = 0.0108635238470607
+    h = pd.DataFrame({"t": [0.01086352385, 0.0108735], "dt": [1e-5, 1e-5], "Q": [100.0, 1.0]})
+    assert diagcheck.window_mean(h, "Q", start, 0.02) == 1.0
