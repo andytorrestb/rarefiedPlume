@@ -17,13 +17,13 @@
 # TEST=restart instead runs the restart sequence (plan Task 7): to 1 transit, on to
 # 2, a forced re-split (reconstructPar + decomposePar), on to 3, then
 # diag-check restart and identity. Exits non-zero on the first failure.
-set -uo pipefail
 if [ -z "${PBS_O_WORKDIR:-}" ]; then
     printf 'FAILED: PBS_O_WORKDIR is not set. Submit with msub from cases/plate-diagnostics\n' >&2
     exit 1
 fi
 cd "$PBS_O_WORKDIR"
-source ./hpc_env.sh || exit 1
+source ./hpc_env.sh || exit 1      # before set -u: Lmod and OpenFOAM read unset variables
+set -uo pipefail
 CASES=${CASES:-"Kn100_zD25 Kn100_free"}
 TEST=${TEST:-history}
 TRANSITS=${TRANSITS:-2}

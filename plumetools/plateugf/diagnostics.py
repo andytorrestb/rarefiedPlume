@@ -325,7 +325,7 @@ def spanwise(plate_dir: Path, *, time: str | None = None, blocks: bool = True,
         cum_c = _cumulative(pc[keep_c, col], fc[keep_c, 0], grid)
         for s, a, b in zip(grid, sim, cum_c):
             rows.append({"axis": axis, "s_m": float(s), "cumfrac_sim": float(a), "cumfrac_cai": float(b)})
-        scalars[axis] = {"F_half": half["F_half_N"], "M_half": half["M_half_Nm"],
+        scalars[axis] = {"source": "fields", "F_half": half["F_half_N"], "M_half": half["M_half_Nm"],
                          "arm": half["s_cp_m"], "F_half_cai": half_cai["F_half_N"],
                          "M_half_cai": half_cai["M_half_Nm"], "arm_cai": half_cai["s_cp_m"],
                          "s50": float(np.interp(0.5, sim, grid)), "s50_cai": float(np.interp(0.5, cum_c, grid))}
@@ -345,6 +345,39 @@ def spanwise(plate_dir: Path, *, time: str | None = None, blocks: bool = True,
             scalars[axis].update({"F_half_sem": F["sem"], "M_half_sem": M["sem"],
                                   "F_half_blocks": F["mean"], "M_half_blocks": M["mean"],
                                   "arm_sem": _ratio_sem(M["mean"], M["sem"], F["mean"], F["sem"])})
+    return pd.DataFrame(rows), scalars
+
+
+def spanwise_bands(plate_dir: Path, *, t0: float) -> tuple[pd.DataFrame, dict]:
+    """Spanwise load from the wall-band block tallies alone (no averaged fields
+    needed): cumulative F_x fraction at the band edges and the arm M_half/F_half,
+    with band mid-points as lever arms (resolution: one band width)."""
+    plate_dir = Path(plate_dir)
+    geom, b = diagio.read_blocks(plate_dir)
+    b = _window_blocks(b, t0)
+    times = _block_time(b)
+    rows, scalars = [], {}
+    for axis, (lo, hi, n) in (("y", geom.bands_y), ("z", geom.bands_z)):
+        n = int(n)
+        edges = np.linspace(lo, hi, n + 1)
+        mids = 0.5 * (edges[:-1] + edges[1:])
+        sel = b[b["tally"] == f"wall{axis.upper()}Fx"]
+        per = sel.pivot_table(index="block", columns="i", values="value", aggfunc="sum")
+        per = per.reindex(index=times.index, columns=range(n), fill_value=0.0).fillna(0.0)
+        band = per.sum(axis=0).to_numpy(float)
+        cum = np.concatenate([[0.0], np.cumsum(band)])
+        frac = cum / cum[-1] if cum[-1] else np.full(cum.size, math.nan)
+        for s_m, f in zip(edges, frac):
+            rows.append({"axis": axis, "s_m": float(s_m), "cumfrac_sim": float(f), "cumfrac_cai": math.nan})
+        F = _rate(per.sum(axis=1), times, 2.0)
+        M = _rate(pd.Series(per.to_numpy() @ mids, index=per.index), times, 2.0)
+        scalars[axis] = {"source": "bands", "F_half": F["mean"], "M_half": M["mean"],
+                         "arm": M["mean"] / F["mean"] if F["mean"] else math.nan,
+                         "F_half_sem": F["sem"], "M_half_sem": M["sem"],
+                         "arm_sem": _ratio_sem(M["mean"], M["sem"], F["mean"], F["sem"]),
+                         "F_half_cai": math.nan, "M_half_cai": math.nan, "arm_cai": math.nan,
+                         "s50": float(np.interp(0.5, frac, edges)) if cum[-1] else math.nan,
+                         "s50_cai": math.nan}
     return pd.DataFrame(rows), scalars
 
 
@@ -445,10 +478,20 @@ def _within(a, b, sigma, k=2.0) -> bool | None:
     return bool(abs(a - b) <= k * sigma)
 
 
-def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = True) -> Path:
+def _start(case_dir: Path, flags: list) -> float:
+    """average_start_s of the run, or 0 (flag ``no_run_window``) without controlDicts."""
+    from plumetools.plateugf.workflow import run_window
+    try:
+        return run_window(case_dir)[0]
+    except Exception:                               # FoamDataError: not meshed here
+        flags.append(f"no_run_window:{Path(case_dir).name}")
+        return 0.0
+
+
+def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = True,
+            cai: bool = True) -> Path:
     """The matched comparison of one Kn_e: ``summary.json`` + CSVs (+ figures)."""
     from plumetools.plateugf import diagcheck
-    from plumetools.plateugf.workflow import run_window
     free_dir, plate_dir, out_dir = Path(free_dir), Path(plate_dir), Path(out_dir)
     for case in (free_dir, plate_dir):
         if not diagio.segments(case):
@@ -456,29 +499,35 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                 f"{case}: no postProcessing/plateDiagnostics -- was uniGasPlateDiagnostics enabled?")
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    flags: list[str] = []
     history = loads_history(plate_dir)
-    avg_free, _ = run_window(free_dir)
-    avg_plate, _ = run_window(plate_dir)
+    avg_free = _start(free_dir, flags)
+    avg_plate = _start(plate_dir, flags)
     settle = {k: v["settle_t"] for k, v in history.items()}
     t0_plate = max([avg_plate] + [v for v in settle.values() if math.isfinite(v)])
     t0_free = avg_free
 
-    ang_free, ang_free_s = angular(free_dir, t0=t0_free)
+    ang_free, ang_free_s = angular(free_dir, t0=t0_free, cai=cai)
     ang_plate, ang_plate_s = angular(plate_dir, t0=t0_plate, cai=False)
-    ang_plate["dmdOmega_cai"] = ang_free["dmdOmega_cai"].to_numpy()
-    cap = capture(free_dir, plate_dir, t0_free=t0_free, t0_plate=t0_plate)
-    heat = heat_budget(plate_dir, t0=t0_plate)
-    span_df, span = spanwise(plate_dir, t0=t0_plate)
-    sh = shear(plate_dir, t0=t0_plate)
+    if len(ang_plate) == len(ang_free):
+        ang_plate["dmdOmega_cai"] = ang_free["dmdOmega_cai"].to_numpy()
+    cap = capture(free_dir, plate_dir, t0_free=t0_free, t0_plate=t0_plate, cai=cai)
+    heat = heat_budget(plate_dir, t0=t0_plate, cai=cai)
+    try:
+        span_df, span = spanwise(plate_dir, t0=t0_plate)
+        sh = shear(plate_dir, t0=t0_plate)
+    except Exception as exc:                        # no averaged fields (yet)
+        flags.append("no_fields")
+        span_df, span = spanwise_bands(plate_dir, t0=t0_plate)
+        sh = {"shear_abs_field": None, "error": f"{type(exc).__name__}: {exc}"}
 
-    flags = sorted({f"{k}:{f}" for k, v in history.items() for f in v["flags"]})
+    flags += sorted({f"{k}:{f}" for k, v in history.items() for f in v["flags"]})
     h = diagio.read_history(plate_dir)
     hf = diagio.read_history(free_dir)
     guard = int(h["nGuardViolations"].sum() + hf["nGuardViolations"].sum())
     if guard:
         flags.append(f"guard_violations:{guard}")
 
-    a1 = None
     try:
         a1 = all(ok for _, ok, _ in diagcheck.check(plate_dir, "identity"))
     except Exception as exc:                      # no reconstructed fields yet
@@ -489,11 +538,13 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
         a0 = "not run: no results/cai_comparison.yaml (run Allpost)"
     mult_f = diagio.symmetry_multiplicity(free_dir)
     window = hf[hf["t"] > t0_free]
-    feed = mult_f * float((window["mInj"] - window["mBackflow"]).sum()) / float(window["dt"].sum())
+    window_dt = float(window["dt"].sum())
+    feed = (mult_f * float((window["mInj"] - window["mBackflow"]).sum()) / window_dt
+            if window_dt > 0 else math.nan)
     a5 = {f"{R:g}": {"mdot_inj_minus_backflow": feed, "mdot_net": s["mdot_net"],
                      "ok": _within(feed, s["mdot_net"], math.hypot(s["mdot_out_sem"], s["mdot_in_sem"]))}
           for R, s in ang_free_s.items()}
-    a4 = {"capture": _within(cap["f_free_fwd"], cap["f_cai"], cap["f_free_fwd_sem"]),
+    a4 = {"capture": _within(cap["f_free_fwd"], cap["f_cai"], cap["f_free_fwd_sem"]) if cai else None,
           "theta50": {f"{R:g}": abs(s["theta50"] - s["theta50_cai"]) for R, s in ang_free_s.items()}}
 
     summary = {

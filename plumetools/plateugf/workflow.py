@@ -323,12 +323,41 @@ def build_parser() -> argparse.ArgumentParser:
     diag_check = steps.add_parser("diag-check", help="checks on plateDiagnostics output (solver tests)")
     diag_check.add_argument("case_dir", type=Path)
     diag_check.add_argument("--test", required=True)
+    diag = steps.add_parser("diagnostics", help="matched Cai / free-twin / plate comparison")
+    diag_steps = diag.add_subparsers(dest="diag_step", required=True)
+    diag_compare = diag_steps.add_parser("compare")
+    diag_compare.add_argument("free_dir", type=Path)
+    diag_compare.add_argument("plate_dir", type=Path)
+    diag_compare.add_argument("--out", type=Path,
+                              help="default: <study>/results/diagnostics/<Kn>/ beside Cases/")
+    diag_compare.add_argument("--no-figures", action="store_true")
     return parser
+
+
+def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
+                        figures: bool = True) -> int:
+    """``diagnostics compare``: exit 2 when a case has no plateDiagnostics output."""
+    import json
+    from plumetools.plateugf import diagio, diagnostics
+    plate_dir = Path(plate_dir)
+    if out is None:
+        out = plate_dir.resolve().parent.parent / "results" / "diagnostics" / plate_dir.name.split("_")[0]
+    try:
+        path = diagnostics.compare(free_dir, plate_dir, out, figures=figures)
+    except diagio.DiagnosticsMissing as exc:
+        print(f"FAILED: {exc}", file=sys.stderr)
+        return 2
+    flags = json.loads(path.read_text(encoding="utf-8"))["flags"]
+    print(f"    wrote {path}")
+    print(f"    flags: {', '.join(flags) if flags else 'none'}")
+    return 0
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
+    if args.step == "diagnostics":
+        return diagnostics_compare(args.free_dir, args.plate_dir, args.out, not args.no_figures)
     if args.step == "diag-check":
         from plumetools.plateugf import diagcheck
         return diagcheck.main([str(args.case_dir), "--test", args.test])
