@@ -18,13 +18,14 @@
 # Variables: CASES (default "Kn100_zD25 Kn100_free"), TEST (diag-check tests joined
 # by "+": msub -v splits its argument on commas), TRANSITS (default 2 = the whole
 # smoke run).
-# TEST=overhead copies each case twice (Tests/<case>_ovh_diag, _ovh_nodiag; the mesh
-# is kept, the run output cleaned), removes plate_diagnostics from the nodiag copy's
-# case.yaml, runs both to TRANSITS one after the other on this node and prints the
-# wall times and the overhead.
+# TEST=overhead (submit on a whole node: -l nodes=1:ppn=192) runs OVH_VARIANTS
+# (default "diag nodiag diag") one after another, each on a cleaned copy of the case
+# (Tests/<case>_ovh_<k>_<variant>; nodiag has no plate_diagnostics section), and
+# prints wall and CPU times, the overhead and the spread of the repeated diag run.
 # TEST=restart instead runs the restart sequence (plan Task 7): to 1 transit, on to
-# 2, a forced re-split (reconstructPar + decomposePar), on to 3, then
-# diag-check restart and identity. Exits non-zero on the first failure.
+# 2 (12 ranks), then on to 3 on 8 ranks -- Allrun's re-split path (reconstruct, then
+# decompose on measured weights) -- then diag-check restart, identity and
+# wall-identity-raw. Exits non-zero on the first failure.
 if [ -z "${PBS_O_WORKDIR:-}" ]; then
     printf 'FAILED: PBS_O_WORKDIR is not set. Submit with msub from cases/plate-diagnostics\n' >&2
     exit 1
@@ -39,9 +40,9 @@ STATUS=0
 
 fail() { printf 'FAILED: %s\n' "$*" >&2; STATUS=1; }
 
-run_to() {   # run_to <transits>
-    printf '>>> Allrun to %s transit(s)\n' "$1"
-    REBALANCE_HOURS=0 ./Allrun -np 12 --stop-at-transits "$1" >> output.log 2>> error.log \
+run_to() {   # run_to <transits> [np] [rebalance hours]
+    printf '>>> Allrun to %s transit(s) on %s rank(s)\n' "$1" "${2:-12}"
+    REBALANCE_HOURS=${3:-0} ./Allrun -np "${2:-12}" --stop-at-transits "$1" >> output.log 2>> error.log \
         || { tail -20 error.log >&2; return 1; }
 }
 
@@ -52,10 +53,15 @@ checks() {   # checks <comma list>
     done
 }
 
-overhead() {   # overhead <case>: wall time with and without the sampling
-    local variant dir t0 t1 diag=
-    for variant in diag nodiag; do
-        dir=Tests/${1}_ovh_$variant
+overhead() {   # overhead <case>: wall and CPU time with and without the sampling
+    # Run on a whole node (msub -l nodes=1:ppn=192): a shared node's other jobs
+    # swing the timings by more than the effect. Variants run one after another;
+    # the repeated "diag" run measures the run-to-run spread.
+    local variant dir t0 t1 k=0
+    : > "Tests/${1}_overhead.txt"
+    for variant in ${OVH_VARIANTS:-diag nodiag diag}; do
+        k=$((k + 1))
+        dir=Tests/${1}_ovh_${k}_$variant
         rm -rf "$dir" && cp -r "Tests/$1" "$dir" || return 1
         (
             cd "$dir" || exit 1
@@ -76,14 +82,20 @@ PY
             t0=$(date +%s)
             run_to "$TRANSITS" || exit 1
             t1=$(date +%s)
-            echo $((t1 - t0)) > wall.test
+            cpu=$(grep ExecutionTime log.uniGasFoam | awk '{s=$3} END {print s}')
+            echo "$variant $((t1 - t0)) $cpu" >> "../${1}_overhead.txt"
         ) || return 1
-        printf '    %-7s wall %s s\n' "$variant" "$(cat "$dir/wall.test")"
     done
-    python - "Tests/${1}_ovh_diag/wall.test" "Tests/${1}_ovh_nodiag/wall.test" <<'PY'
+    python - "Tests/${1}_overhead.txt" <<'PY'
 import sys
-d, n = (float(open(p).read()) for p in sys.argv[1:])
-print(f"    overhead {100 * (d / n - 1):+.1f} % (diag {d:.0f} s, nodiag {n:.0f} s)")
+rows = [l.split() for l in open(sys.argv[1]) if l.strip()]
+for v, wall, cpu in rows:
+    print(f"    {v:<7} wall {float(wall):7.0f} s   cpu (rank 0, last leg) {float(cpu):7.0f} s")
+d = [float(w) for v, w, _ in rows if v == "diag"]
+n = [float(w) for v, w, _ in rows if v == "nodiag"]
+if d and n:
+    print(f"    overhead {100 * (sum(d) / len(d) / (sum(n) / len(n)) - 1):+.1f} % (mean diag wall"
+          f" vs nodiag); diag spread {100 * (max(d) - min(d)) / min(d):.1f} %")
 PY
 }
 
@@ -154,13 +166,12 @@ for case in $CASES; do
             ./Allclean > /dev/null || exit 1          # from t = 0; the mesh is kept
             rm -rf postProcessing output.log error.log log.uniGasFoam
             run_to 1 && run_to 2 || exit 1
-            latest=$(ls -d processor0/[0-9]* | sed 's#processor0/##' | sort -g | tail -1)
-            printf '>>> forced re-split at t = %s\n' "$latest"
-            reconstructPar -latestTime > log.reconstructPar.test 2>&1 || exit 1
-            # decomposeParDict balances <t>/decompositionWeight, as Allrun's re-split does
-            python -m plumetools.plateugf weights . --time "$latest" > log.weights.test 2>&1 || exit 1
-            decomposePar -force -latestTime > log.decomposePar.test 2>&1 || exit 1
-            run_to 3 || exit 1
+            # Leg 3 on another rank count: Allrun's own path reconstructs and
+            # re-decomposes the resume time on measured weights (REBALANCE_HOURS on),
+            # so the checkpoint is restored onto a different decomposition.
+            printf '>>> re-split: resume on 8 ranks\n'
+            run_to 3 8 1000 || exit 1
+            grep -E "rebalance|decompos" output.log | tail -4
             checks restart,identity,wall-identity-raw
         else
             run_to "$TRANSITS" || exit 1
