@@ -36,8 +36,9 @@ sphere. Free twin beside plate case, so the plate's backflow is visible.
 
 ## Fixes folded in (from the Kn100 v2 figures)
 
-- Ma (and the ratio maps) blow up to ~1e8 in near-empty cells: cells with
-  n below 1e-6 × the sphere's maximum n read NaN for Ma and T.
+- Ma (and the ratio maps) blow up to ~1e8 in near-empty cells, where too
+  few parcels give T_tr ≈ 0: Ma and T read NaN where T_tr < 1 K. (A density
+  cut does not work: the bad cell is at 3e-5 of the sphere's peak n.)
 - False NaN gaps at θ ≈ 32°, 44°: the "off the mesh" test uses
   cbrt(V); stretched cells fail it. Use the cell's half-diagonal bound
   (√3/2 × the largest cell dimension, estimated as 2 × cbrt(V) when only V
