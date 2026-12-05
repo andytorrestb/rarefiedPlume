@@ -37,6 +37,10 @@ HISTORY_KINDS = ["counter", "time", "step", "total", "total", "total", "total", 
                  "rate", "rate", "rate", "rate", "instant", "total"]
 HISTORY_UNITS = ["-", "s", "s", "kg", "kg", "kg", "J", "J", "W", "N", "N", "N", "kg", "W",
                  "N", "N", "N", "Nm", "N", "Nm", "-", "-"]
+#: History v2 appends the first-hit step totals: impacts whose particle had not hit
+#: the wall before (repeat = total - first).
+FIRST_COLUMNS = ["mIncFirst", "EinFirst", "EoutFirst", "FxFirst", "mIncUpFirst", "QUpFirst"]
+HISTORY_COLUMNS_V2 = HISTORY_COLUMNS + FIRST_COLUMNS
 BLOCK_COLUMNS = ["block", "tStart", "tEnd", "sumDt", "tally", "i", "j", "value"]
 SUBDIR = Path("postProcessing") / "plateDiagnostics"
 _SEGMENT = re.compile(r"^(?P<t>[-+0-9.eE]+)(?:_(?P<k>\d+))?$")
@@ -56,6 +60,7 @@ class BlockGeometry:
     bands_y: tuple[float, float, int]
     bands_z: tuple[float, float, int]
     n_cos: int
+    n_hits: int = 0           # blocks v2: bins of the wallHits tally (0 for v1)
 
 
 def _key(path: Path) -> tuple[float, int]:
@@ -114,17 +119,25 @@ def read_history(case_dir: Path) -> pd.DataFrame:
     name 2.7e-9 below the true restart time dropped the last pre-restart row).
     """
     segs = _need(case_dir, "history.dat")
-    frames = []
+    frames, versions = [], {}
     for seg in segs:
         path = seg / "history.dat"
         head = _header(path)
-        if head.get("plateDiagnostics") != ["history", "v1"]:
-            raise ValueError(f"{path}: not a plateDiagnostics history v1 file "
+        version = {("history", "v1"): 1, ("history", "v2"): 2}.get(tuple(head.get("plateDiagnostics", [])))
+        if version is None:
+            raise ValueError(f"{path}: not a plateDiagnostics history v1/v2 file "
                              f"(header {head.get('plateDiagnostics')})")
-        if head.get("columns") != HISTORY_COLUMNS:
+        columns = HISTORY_COLUMNS if version == 1 else HISTORY_COLUMNS_V2
+        if head.get("columns") != columns:
             raise ValueError(f"{path}: unexpected columns {head.get('columns')}")
-        df = pd.read_csv(path, sep=r"\s+", comment="#", header=None, names=HISTORY_COLUMNS)
+        versions[seg.name] = version
+        df = pd.read_csv(path, sep=r"\s+", comment="#", header=None, names=columns)
+        for column in HISTORY_COLUMNS_V2[len(columns):]:
+            df[column] = np.nan
         frames.append(df.assign(segment=seg.name))
+    if len(set(versions.values())) > 1:
+        raise ValueError(f"{Path(case_dir)}: segments mix history versions "
+                         + ", ".join(f"{k}: v{v}" for k, v in versions.items()))
     parts, next_step, next_start = [], np.inf, np.inf
     for seg, df in zip(reversed(segs), reversed(frames)):
         if np.isfinite(next_step):
@@ -137,12 +150,14 @@ def read_history(case_dir: Path) -> pd.DataFrame:
             next_step = min(next_step, df["step"].min())
         next_start = _key(seg)[0]
     out = pd.concat(parts[::-1], ignore_index=True)
-    return out.sort_values("t", kind="stable").reset_index(drop=True)
+    out = out.sort_values("t", kind="stable").reset_index(drop=True)
+    out.attrs["version"] = next(iter(versions.values()))
+    return out
 
 
 def _geometry(head: dict[str, list[str]], path: Path) -> BlockGeometry:
-    if head.get("plateDiagnostics") != ["blocks", "v1"]:
-        raise ValueError(f"{path}: not a plateDiagnostics blocks v1 file")
+    if head.get("plateDiagnostics") not in (["blocks", "v1"], ["blocks", "v2"]):
+        raise ValueError(f"{path}: not a plateDiagnostics blocks v1/v2 file")
     planes = [float(v) for v in head.get("planes", [])]
     band = lambda key: (float(head[key][0]), float(head[key][1]), int(head[key][2]))  # noqa: E731
     return BlockGeometry(
@@ -150,7 +165,8 @@ def _geometry(head: dict[str, list[str]], path: Path) -> BlockGeometry:
         sphere_radii=[float(v) for v in head.get("sphereRadii", [])],
         n_theta=int(head["theta"][0]), theta_max_deg=float(head["theta"][1]),
         planes=[tuple(planes[i:i + 3]) for i in range(0, len(planes), 3)],
-        bands_y=band("bandsY"), bands_z=band("bandsZ"), n_cos=int(head["cos"][0]))
+        bands_y=band("bandsY"), bands_z=band("bandsZ"), n_cos=int(head["cos"][0]),
+        n_hits=int(head["hits"][0]) if "hits" in head else 0)
 
 
 def read_blocks(case_dir: Path) -> tuple[BlockGeometry, pd.DataFrame]:

@@ -12,11 +12,19 @@ from plumetools.plateugf import diagio
 COLUMNS = diagio.HISTORY_COLUMNS
 
 
+FIRST_KINDS = ["total", "total", "total", "rate", "total", "rate"]
+FIRST_UNITS = ["kg", "J", "J", "N", "kg", "W"]
+
+
 def _history_text(rows, version="v1") -> str:
+    cols, kinds, units = COLUMNS, diagio.HISTORY_KINDS, diagio.HISTORY_UNITS
+    if version == "v2":
+        cols = cols + diagio.FIRST_COLUMNS
+        kinds, units = kinds + FIRST_KINDS, units + FIRST_UNITS
     head = [f"# plateDiagnostics history {version}", "# wallPatch plate",
-            "# columns " + " ".join(COLUMNS),
-            "# kinds " + " ".join(diagio.HISTORY_KINDS),
-            "# units " + " ".join(diagio.HISTORY_UNITS)]
+            "# columns " + " ".join(cols),
+            "# kinds " + " ".join(kinds),
+            "# units " + " ".join(units)]
     body = [" ".join(f"{v:.16g}" for v in row) for row in rows]
     return "\n".join(head + body) + "\n"
 
@@ -27,15 +35,19 @@ def _row(step, t, dt=1.0, **values):
     return [row[c] for c in COLUMNS]
 
 
-def write_segment(case: Path, name: str, rows, *, blocks=None, version="v1") -> Path:
+def write_segment(case: Path, name: str, rows, *, blocks=None, version="v1",
+                  blocks_version="v1") -> Path:
     seg = case / "postProcessing" / "plateDiagnostics" / name
     seg.mkdir(parents=True, exist_ok=True)
     (seg / "history.dat").write_text(_history_text(rows, version))
     if blocks is not None:
-        head = ["# plateDiagnostics blocks v1", "# blockInterval 0.5", "# sphereRadii 1 2 4",
+        head = [f"# plateDiagnostics blocks {blocks_version}", "# blockInterval 0.5",
+                "# sphereRadii 1 2 4",
                 "# theta 90 90", "# planes 5 17.07 5.94", "# bandsY 0 17.07 40",
-                "# bandsZ 0 5.94 20", "# cos 18",
-                "# columns block tStart tEnd sumDt tally i j value"]
+                "# bandsZ 0 5.94 20", "# cos 18"]
+        if blocks_version == "v2":
+            head.append("# hits 8")
+        head.append("# columns block tStart tEnd sumDt tally i j value")
         body = [" ".join(str(v) for v in b) for b in blocks]
         (seg / "blocks.dat").write_text("\n".join(head + body) + "\n")
     return seg
@@ -118,3 +130,41 @@ def test_snap_time_to_row_named_by_rounded_directory():
     assert diagio.snap_time(h, 0.059749381) == 0.05974938115883391
     assert diagio.snap_time(h, 0.0597475) == 0.0597475          # between rows: unchanged
     assert diagio.snap_time(h, 0.0) == 0.0
+
+
+def _row2(step, t, dt=1.0, **values):
+    cols = COLUMNS + diagio.FIRST_COLUMNS
+    row = dict.fromkeys(cols, 0.0)
+    row.update(step=step, t=t, dt=dt, **values)
+    return [row[c] for c in cols]
+
+
+def test_history_v2_columns(tmp_path):
+    write_segment(tmp_path, "0", [_row2(1, 1.0, mInc=2.0, mIncFirst=1.5)], version="v2")
+    df = diagio.read_history(tmp_path)
+    assert diagio.HISTORY_COLUMNS_V2 == COLUMNS + diagio.FIRST_COLUMNS
+    assert diagio.FIRST_COLUMNS == ["mIncFirst", "EinFirst", "EoutFirst", "FxFirst",
+                                    "mIncUpFirst", "QUpFirst"]
+    assert df["mIncFirst"].iloc[0] == 1.5 and df.attrs["version"] == 2
+
+
+def test_v1_history_has_nan_first_columns(tmp_path):
+    write_segment(tmp_path, "0", [_row(1, 1.0, mInc=2.0)])
+    df = diagio.read_history(tmp_path)
+    assert df.attrs["version"] == 1
+    assert all(df[c].isna().all() for c in diagio.FIRST_COLUMNS)
+    write_segment(tmp_path, "5", [_row2(6, 6.0)], version="v2")
+    with pytest.raises(ValueError, match="v1.*v2|v2.*v1"):
+        diagio.read_history(tmp_path)
+
+
+def test_blocks_v2_hits_header(tmp_path):
+    write_segment(tmp_path, "0", [_row2(1, 1.0)], version="v2", blocks_version="v2",
+                  blocks=[(0, 0.0, 0.5, 0.5, "wallHits", 0, 0, 3.0),
+                          (0, 0.0, 0.5, 0.5, "wallHits", 7, 0, 1.0)])
+    geometry, blocks = diagio.read_blocks(tmp_path)
+    assert geometry.n_hits == 8
+    assert blocks.loc[blocks["tally"] == "wallHits", "value"].sum() == 4.0
+    write_segment(tmp_path / "old", "0", [_row(1, 1.0)],
+                  blocks=[(0, 0.0, 0.5, 0.5, "mInj", 0, 0, 1.0)])
+    assert diagio.read_blocks(tmp_path / "old")[0].n_hits == 0
