@@ -171,3 +171,11 @@ def test_family_figure_rows(tmp_path, monkeypatch):
     diagplots.sphere_family(sfam.load(tmp_path), tmp_path / "f.png")
     rows = {round(a.get_position().y0, 3) for a in figs[0].axes}
     assert len(rows) == 6
+
+
+def test_uperp_ratio_masked_near_axis():
+    from plumetools.plateugf import diagplots
+    d = pd.DataFrame({"theta": [0.5, 4.5, 5.5], "U_perp": [5.0, 50.0, 110.0],
+                      "U_perp_cai": [1.0, 40.0, 100.0]})
+    x, y = diagplots._family_row("U_perp", d, pd.DataFrame(), 1.0, "free")
+    assert np.isnan(y[0]) and np.isnan(y[1]) and y[2] == pytest.approx(1.1)

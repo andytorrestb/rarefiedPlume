@@ -534,8 +534,13 @@ def _family_row(key: str, d: pd.DataFrame, ang: pd.DataFrame, radius: float, kin
         return None
     with np.errstate(divide="ignore", invalid="ignore"):
         y = (d[key] - d[f"{key}_cai"]).to_numpy() if key == "alpha" else (d[key] / d[f"{key}_cai"]).to_numpy()
+    if key == "U_perp":                       # Cai's U_perp -> 0 on the axis: a ratio of noise
+        y = np.where(d["theta"].to_numpy() < UPERP_MIN_THETA, np.nan, y)
     return d["theta"].to_numpy(), y
 
+
+#: Below this θ [deg] the U_perp ratio is not drawn (both speeds tend to 0).
+UPERP_MIN_THETA = 5.0
 
 #: sphere-family rows: key, label, log axis, Cai's reference value.
 FAMILY_ROWS = (("n", r"$n / n_\mathrm{Cai}$", True, 1.0),
