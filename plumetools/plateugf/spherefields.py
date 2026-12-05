@@ -6,7 +6,7 @@ the gas is doing on the same spheres: the sampling-window cell averages
 (``rhoN``, ``UMean``, ``translationalT``, ``Ma`` of the mean field, and ``KnGLL``)
 at points on each sphere, taken from the cell whose centre is nearest (no
 interpolation, as :mod:`plumetools.plateugf.viz` draws them). A point farther from
-that centre than the cell's size is outside the mesh (inside the plate, past a
+that centre than √3 × the cell's size is outside the mesh (inside the plate, past a
 boundary) and reads NaN.
 
 Two layouts:
@@ -30,6 +30,11 @@ K_B = 1.380649e-23
 #: Fields drawn, in this order: key, label, log axis.
 FIELDS = (("n", "n [m$^{-3}$]", True), ("U_r", "$U_r$ [m/s]", False),
           ("T", "$T_{tr}$ [K]", False), ("Ma", "Ma", False), ("Kn", "Kn$_{GLL}$", True))
+
+
+#: Below this translational temperature a cell held too few parcels for a
+#: velocity variance: its T and Ma are noise (Ma ~ 1e8) and read NaN.
+T_MIN_K = 1.0
 
 
 class FieldsMissing(FileNotFoundError):
@@ -63,12 +68,13 @@ def radial(points: np.ndarray, velocity: np.ndarray) -> np.ndarray:
 
 def sample(centres: np.ndarray, volumes: np.ndarray, fields: dict, points: np.ndarray) -> dict:
     """Each field's value in the cell whose centre is nearest each point (NaN when
-    that centre is farther than the cell size cbrt(V): the point is off the mesh)."""
+    that centre is farther than sqrt(3) cbrt(V), a half-diagonal bound that also
+    holds in stretched cells: the point is off the mesh)."""
     from scipy.spatial import cKDTree
     points = np.asarray(points, float)
     flat = points.reshape(-1, 3)
     dist, cell = cKDTree(np.asarray(centres, float)).query(flat)
-    off = dist > np.cbrt(np.asarray(volumes, float))[cell]
+    off = dist > np.sqrt(3.0) * np.cbrt(np.asarray(volumes, float))[cell]
     out = {}
     for key, values in fields.items():
         values = np.asarray(values, float)
@@ -136,6 +142,9 @@ def read_fields(case_dir: Path, time: str | None = None) -> dict:
 def _at(data: dict, points: np.ndarray) -> dict:
     got = sample(data["C"], data["V"], data["fields"], points)
     got["U_r"] = radial(points, got.pop("U"))
+    cold = ~(got["T"] >= T_MIN_K)
+    got["T"] = np.where(cold, np.nan, got["T"])
+    got["Ma"] = np.where(cold, np.nan, got["Ma"])
     return got
 
 

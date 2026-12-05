@@ -56,3 +56,23 @@ def test_radial_velocity_projection():
     from plumetools.plateugf import spherefields as sf
     points = sf.arc_points(2.0, np.array([60.0]), "y")
     assert np.isclose(sf.radial(points, np.array([[1.0, 0.0, 0.0]]))[0], 0.5)
+
+
+def test_sample_stretched_cell_inside():
+    from plumetools.plateugf import spherefields as sf
+    centres = np.array([[2.0, 0.5, 0.5]])                    # one 4 x 1 x 1 cell
+    got = sf.sample(centres, np.array([4.0]), {"f": np.array([7.0])},
+                    np.array([[3.9, 0.5, 0.5], [20.0, 0.5, 0.5]]))
+    assert got["f"][0] == 7.0                                # inside the long cell
+    assert np.isnan(got["f"][1])                             # far outside
+
+
+def test_cold_cells_masked():
+    from plumetools.plateugf import spherefields as sf
+    data = {"C": np.array([[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]]), "V": np.ones(2),
+            "fields": {"n": np.array([1e20, 1e12]), "U": np.array([[700.0, 0, 0], [500.0, 0, 0]]),
+                       "T": np.array([300.0, 0.0]), "Ma": np.array([5.0, 7e7]), "Kn": np.ones(2)}}
+    got = sf._at(data, np.array([[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]]))
+    assert got["T"][0] == 300.0 and got["Ma"][0] == 5.0
+    assert np.isnan(got["T"][1]) and np.isnan(got["Ma"][1])
+    assert got["n"][1] == 1e12
