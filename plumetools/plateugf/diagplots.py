@@ -504,7 +504,7 @@ def sphere_quarters(free: dict, plate: dict, geom: dict, key: str, out: Path) ->
             if geom.get("plate") and geom["plate"][0] <= lim:
                 _draw_plate(ax, geom, lim, quarter_only=True)
             elif geom.get("plate"):
-                ax.text2D(0.02, 0.02, f"plate at x = {geom['plate'][0]:g} m", transform=ax.transAxes,
+                ax.text2D(0.02, 0.95, f"plate at x = {geom['plate'][0]:g} m (beyond view)", transform=ax.transAxes,
                           fontsize=6, color="0.3")
             _style_3d(ax, (0.0, lim), lim, quarter_only=True)
             ax.set_title(f"{SOURCE_LABEL[name]}, R = {R:g} m", fontsize=8)
