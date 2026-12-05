@@ -185,7 +185,7 @@ for case in $CASES; do
             run_to 1.5 8 1000 || exit 1
             run_to 2 8 || exit 1
             grep -E "rebalance|decompos" output.log | tail -4
-            checks restart,identity,wall-identity-raw
+            checks restart,identity,wall-identity-raw,wallhits-field,first-hits
         else
             run_to "$TRANSITS" || exit 1
             checks "$TEST"
