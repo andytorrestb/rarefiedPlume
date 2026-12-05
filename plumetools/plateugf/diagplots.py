@@ -135,16 +135,23 @@ def spanwise_cumulative(df: pd.DataFrame, scalars: dict, out: Path) -> Path:
     return _save(fig, out)
 
 
-def plate_budget(capture: dict, heat: dict, out: Path) -> Path:
-    """Left: arrival fractions; right: the log decomposition of the heat ratio."""
-    fig, (left, right) = plt.subplots(1, 2, figsize=(6.4, 2.8),
-                                      gridspec_kw={"width_ratios": [1, 1.2], "wspace": 0.45})
-    bars = [("Cai", capture.get("f_cai"), None, CAI),
-            ("free, $x=H$", capture.get("f_free_fwd"), capture.get("f_free_fwd_sem"), FREE),
-            ("plate, incident", capture.get("f_plate_inc"), capture.get("f_plate_inc_sem"), PLATE)]
-    for i, (_, v, e, colour) in enumerate(bars):
+def plate_budget(capture: dict, heat: dict, out: Path, *, first: dict | None = None) -> Path:
+    """Left: arrival fractions; middle: the log decomposition of the heat ratio;
+    with first hits (history v2), the first-hit arrival bar and a right panel of
+    net energy per kg delivered: Cai, first hits, repeat hits."""
+    ncols = 3 if first else 2
+    fig, axes = plt.subplots(1, ncols, figsize=(3.2 * ncols, 2.8),
+                             gridspec_kw={"width_ratios": [1, 1.2, 1][:ncols], "wspace": 0.5})
+    left, right = axes[0], axes[1]
+    bars = [("Cai", capture.get("f_cai"), None, CAI, None),
+            ("free, $x=H$", capture.get("f_free_fwd"), capture.get("f_free_fwd_sem"), FREE, None),
+            ("plate, incident", capture.get("f_plate_inc"), capture.get("f_plate_inc_sem"), PLATE, None)]
+    if first:
+        bars.append(("plate, first hits", first.get("f_first_up"), first.get("f_first_up_sem"),
+                     "white", PLATE))
+    for i, (_, v, e, colour, edge) in enumerate(bars):
         if _finite(v):
-            left.bar(i, v, width=0.6, color=colour,
+            left.bar(i, v, width=0.6, color=colour, edgecolor=edge or colour, hatch="//" if edge else None,
                      yerr=e if _finite(e) else None, capsize=2, error_kw={"lw": 0.6})
     left.set_xticks(range(len(bars)), [b[0] for b in bars], rotation=15)
     left.set_ylabel(r"$\dot m_{\mathrm{arr}}/\dot m_{\mathrm{inj}}$")
@@ -166,4 +173,15 @@ def plate_budget(capture: dict, heat: dict, out: Path) -> Path:
         right.set_yticks([])
         right.set_xticks([])
     right.set_title(r"heat ratio, upstream face", fontsize=9)
+    if first:
+        energy = axes[2]
+        items = [("Cai", first.get("e_cai"), CAI, None), ("first hits", first.get("e_first"), "white", PLATE),
+                 ("repeat hits", first.get("e_repeat"), PLATE, None)]
+        for i, (_, v, colour, edge) in enumerate(items):
+            if _finite(v):
+                energy.bar(i, v / 1e3, width=0.6, color=colour, edgecolor=edge or colour,
+                           hatch="//" if edge else None)
+        energy.set_xticks(range(len(items)), [it[0] for it in items], rotation=15)
+        energy.set_ylabel("net energy per kg [kJ/kg]")
+        energy.set_title("energy delivered per kg, upstream face", fontsize=9)
     return _save(fig, out)

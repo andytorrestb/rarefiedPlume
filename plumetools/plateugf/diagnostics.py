@@ -295,6 +295,48 @@ def heat_budget(plate_dir: Path, *, t0: float, cai: dict | bool = True) -> dict:
     return out
 
 
+def first_hits(plate_dir: Path, *, t0: float, inj_rate: float, cai: dict | bool = False) -> dict | None:
+    """Each molecule's arrival counted once (history v2): first-hit rates against the
+    injected rate (whole plate: <= 1 by construction; upstream face: Cai's faces),
+    hits per arriving molecule, and net energy per kg for first and repeat hits on
+    the upstream face. ``None`` for a v1 history or a case without a wall."""
+    plate_dir = Path(plate_dir)
+    h = _history_window(plate_dir, t0)
+    if h.attrs.get("version", 1) < 2 or h["mIncFirst"].isna().all() or not (h["mInc"] > 0).any():
+        return None
+    mult = diagio.symmetry_multiplicity(plate_dir)
+    r = {col: _hist_rate(h, col, mult, total=tot) for col, tot in
+         (("mInc", True), ("mIncFirst", True), ("mIncUp", True), ("mIncUpFirst", True),
+          ("QUp", False), ("QUpFirst", False))}
+    m = {k: v["mean"] for k, v in r.items()}
+    e = {k: v["sem"] for k, v in r.items()}
+    out = {
+        "f_first": _div(m["mIncFirst"], inj_rate),
+        "f_first_sem": _div(e["mIncFirst"], inj_rate),
+        "f_first_up": _div(m["mIncUpFirst"], inj_rate),
+        "f_first_up_sem": _div(e["mIncUpFirst"], inj_rate),
+        "hits_per_molecule": _div(m["mInc"], m["mIncFirst"]),
+        "hits_per_molecule_sem": _ratio_sem(m["mInc"], e["mInc"], m["mIncFirst"], e["mIncFirst"]),
+        "e_first": _div(m["QUpFirst"], m["mIncUpFirst"]),
+        "e_repeat": _div(m["QUp"] - m["QUpFirst"], m["mIncUp"] - m["mIncUpFirst"]),
+    }
+    _, blocks = diagio.read_blocks(plate_dir)
+    hits = _window_blocks(blocks, t0)
+    hits = hits[hits["tally"] == "wallHits"].groupby("i")["value"].sum()
+    n_bins = max(diagio.read_blocks(plate_dir)[0].n_hits, 1)
+    total = float(hits.sum())
+    out["hit_number_fraction"] = [float(hits.get(i, 0.0)) / total if total > 0 else math.nan
+                                  for i in range(n_bins)]
+    if cai:
+        e_cai = _div(cai["Q"], cai["mdot_inc"])
+        out.update({"e_cai": e_cai,
+                    "ln_ratio_mdot_first": _log(_div(m["mIncUpFirst"], cai["mdot_inc"])),
+                    "ln_ratio_e_first": _log(_div(out["e_first"], e_cai))})
+    sem = out["f_first_sem"] if math.isfinite(out["f_first_sem"]) else 0.0
+    out["flags"] = ["first_hits_exceed_injected"] if out["f_first"] > 1.0 + 3.0 * sem else []
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # 4. spanwise redistribution and shear
 # --------------------------------------------------------------------------- #
@@ -523,6 +565,13 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
         ang_plate["dmdOmega_cai"] = ang_free["dmdOmega_cai"].to_numpy()
     cap = capture(free_dir, plate_dir, t0_free=t0_free, t0_plate=t0_plate, cai=cai)
     heat = heat_budget(plate_dir, t0=t0_plate, cai=cai)
+    first = first_hits(plate_dir, t0=t0_plate, inj_rate=cap["mdot_inj_plate"],
+                       cai={"mdot_inc": heat["mdot_inc_cai"], "Q": heat["Q_cai"]}
+                       if "Q_cai" in heat else False)
+    if first is None:
+        flags.append("no_first_hits")
+    else:
+        flags += first["flags"]
     try:
         span_df, span = spanwise(plate_dir, t0=t0_plate)
         sh = shear(plate_dir, t0=t0_plate)
@@ -565,7 +614,7 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                   for k, v in history.items()},
         "angular": {"free": {f"{R:g}": s for R, s in ang_free_s.items()},
                     "plate": {f"{R:g}": s for R, s in ang_plate_s.items()}},
-        "capture": cap, "heat_budget": heat, "spanwise": span, "shear": sh,
+        "capture": cap, "heat_budget": heat, "first_hits": first, "spanwise": span, "shear": sh,
         "acceptance": {"A0": a0, "A1": a1, "A4": a4, "A5": a5},
         "guard_violations": guard, "flags": flags,
     }
@@ -590,5 +639,5 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
         diagplots.angular_vs_radius(pd.concat([ang_free.assign(case="free"), ang_plate.assign(case="plate")]),
                                     summary["angular"], out_dir / "angular-vs-radius.png")
         diagplots.spanwise_cumulative(span_df, span, out_dir / "spanwise-cumulative.png")
-        diagplots.plate_budget(cap, heat, out_dir / "plate-budget.png")
+        diagplots.plate_budget(cap, heat, out_dir / "plate-budget.png", first=first)
     return path

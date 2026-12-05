@@ -61,3 +61,18 @@ def test_compare_missing_diagnostics_exits_2(tmp_path):
                          capture_output=True, text=True, cwd=ROOT)
     assert res.returncode == 2, res.stderr
     assert str(free) in res.stderr
+
+
+def test_plate_budget_with_first_hits(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    cap = {"f_cai": 0.99, "f_free_fwd": 0.99, "f_plate_inc": 1.3}
+    heat = {"ln_ratio_mdot": 0.3, "ln_ratio_e": -0.6, "ln_ratio_Q": -0.3}
+    diagplots.plate_budget(cap, heat, tmp_path / "a.png")
+    first = {"f_first_up": 0.97, "f_first_up_sem": 0.01, "e_first": 2e5, "e_repeat": 5e4,
+             "e_cai": 2.8e5}
+    diagplots.plate_budget(cap, heat, tmp_path / "b.png", first=first)
+    assert len(figs[0].axes) == 2 and len(figs[1].axes) == 3
+    labels = [t.get_text() for t in figs[1].axes[0].get_xticklabels()]
+    assert any("first hits" in label for label in labels)

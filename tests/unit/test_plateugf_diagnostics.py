@@ -22,20 +22,22 @@ PRODUCTION = Path(os.environ.get(
 TAU = 0.5
 
 
-def _case(tmp: Path, name: str, *, blocks, rows=None, planes=True) -> Path:
+def _case(tmp: Path, name: str, *, blocks, rows=None, planes=True, version=1) -> Path:
     case = tmp / name
     case.mkdir(parents=True)
     (case / "case.yaml").write_text(yaml.safe_dump({"domain": {"symmetry_planes": ["y", "z"]}}))
     seg = case / "postProcessing" / "plateDiagnostics" / "0"
     seg.mkdir(parents=True)
-    head = ["# plateDiagnostics blocks v1", f"# blockInterval {TAU}", "# sphereRadii 1 2",
+    head = [f"# plateDiagnostics blocks v{version}", f"# blockInterval {TAU}", "# sphereRadii 1 2",
             "# theta 90 90", "# planes 5 17.07 5.94" if planes else "# planes",
-            "# bandsY 0 10 10", "# bandsZ 0 5 5", "# cos 4",
-            "# columns block tStart tEnd sumDt tally i j value"]
+            "# bandsY 0 10 10", "# bandsZ 0 5 5", "# cos 4"]
+    if version == 2:
+        head.append("# hits 8")
+    head.append("# columns block tStart tEnd sumDt tally i j value")
     (seg / "blocks.dat").write_text("\n".join(head + [" ".join(map(str, b)) for b in blocks]) + "\n")
     rows = rows if rows is not None else []
-    cols = diagio.HISTORY_COLUMNS
-    hist = ["# plateDiagnostics history v1", "# wallPatch plate", "# columns " + " ".join(cols),
+    cols = diagio.HISTORY_COLUMNS if version == 1 else diagio.HISTORY_COLUMNS_V2
+    hist = [f"# plateDiagnostics history v{version}", "# wallPatch plate", "# columns " + " ".join(cols),
             "# kinds " + " ".join(diagio.HISTORY_KINDS), "# units " + " ".join(diagio.HISTORY_UNITS)]
     body = [" ".join(f"{r.get(c, 0.0):.10g}" for c in cols) for r in rows]
     (seg / "history.dat").write_text("\n".join(hist + body) + "\n")
@@ -133,3 +135,36 @@ def test_history_window_excludes_boundary_step_rounded_up(tmp_path):
             {"step": 2, "t": 0.0108735, "dt": 1e-5, "mIncUp": 1.0, "QUp": 1.0, "mInj": 1.0}]
     case = _case(tmp_path, "plate", blocks=[], rows=rows)
     assert diagnostics.heat_budget(case, t0=t0, cai=False)["Q"] == pytest.approx(4.0)
+
+
+def _first_case(tmp, **extra):
+    rows = _rows(mInc=2e-3, mIncFirst=1.5e-3, mIncUp=1e-3, mIncUpFirst=0.8e-3, QUp=2.0,
+                 QUpFirst=1.8, Ein=0.5, EinFirst=0.4, Eout=0.2, EoutFirst=0.15, mInj=1e-2, **extra)
+    blocks = [_block(k, "wallHits", i, 0, v) for k in range(8) for i, v in ((0, 3.0), (1, 1.0))]
+    return _case(tmp, "plate", blocks=blocks, rows=rows, version=2)
+
+
+def test_first_hits_metrics(tmp_path):
+    case = _first_case(tmp_path)
+    f = diagnostics.first_hits(case, t0=0.0, inj_rate=4 * 1e-2 / 0.1,
+                               cai={"mdot_inc": 0.03, "Q": 50.0})
+    assert f["f_first"] == pytest.approx(0.15, rel=1e-12)
+    assert f["f_first_up"] == pytest.approx(0.08, rel=1e-12)
+    assert f["hits_per_molecule"] == pytest.approx(2.0 / 1.5, rel=1e-12)
+    assert f["e_first"] == pytest.approx(1.8 / 0.8e-2, rel=1e-12)
+    assert f["e_repeat"] == pytest.approx(0.2 / 0.2e-2, rel=1e-12)
+    assert f["e_cai"] == pytest.approx(50.0 / 0.03)
+    assert f["ln_ratio_mdot_first"] == pytest.approx(math.log(4 * 0.8e-2 / 0.03), rel=1e-12)
+    assert f["hit_number_fraction"][:2] == pytest.approx([0.75, 0.25])
+    assert len(f["hit_number_fraction"]) == 8 and f["flags"] == []
+
+
+def test_first_hits_null_for_v1(tmp_path):
+    case = _case(tmp_path, "plate", blocks=[], rows=_rows(mInc=2e-3, mIncUp=1e-3, mInj=1e-2))
+    assert diagnostics.first_hits(case, t0=0.0, inj_rate=0.4, cai=False) is None
+
+
+def test_first_hits_exceed_flag(tmp_path):
+    case = _first_case(tmp_path)
+    f = diagnostics.first_hits(case, t0=0.0, inj_rate=0.01, cai=False)
+    assert "first_hits_exceed_injected" in f["flags"]
