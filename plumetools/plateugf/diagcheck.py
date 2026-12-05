@@ -30,7 +30,8 @@ from plumetools.plateugf import diagio
 IDENTITY_RTOL = 1.0e-6
 ROW_RTOL = 1.0e-9
 BLOCK_RTOL = 1.0e-9
-TESTS = ("history", "identity", "wall-identity-raw", "blocks", "restart", "wallhits-field")
+TESTS = ("history", "identity", "wall-identity-raw", "blocks", "restart", "wallhits-field",
+         "first-hits")
 
 Result = tuple[str, bool, str]
 
@@ -112,6 +113,64 @@ def _field(case_dir: Path) -> tuple[dict, str]:
             "MHalfY": 0.5 * half["M_half_Nm"]}, loads.time
 
 
+FIRST_RTOL = 1.0e-12
+CONTINUITY_ROWS = 50
+CONTINUITY_SIGMA = 5.0
+
+
+def _ratio_sem(first: np.ndarray, total: np.ndarray, batches: int = 5) -> tuple[float, float]:
+    """sum(first)/sum(total) and its SEM from equal batches of rows."""
+    r = float(first.sum() / total.sum()) if total.sum() > 0 else float("nan")
+    parts = [(f.sum() / t.sum()) for f, t in zip(np.array_split(first, batches),
+                                                 np.array_split(total, batches)) if t.sum() > 0]
+    sem = float(np.std(parts, ddof=1) / np.sqrt(len(parts))) if len(parts) > 1 else float("nan")
+    return r, sem
+
+
+def first_hit_checks(h: pd.DataFrame, blocks: pd.DataFrame) -> list[Result]:
+    """History v2: first hits are a subset of all impacts, the hit-number histogram
+    holds every impact, and the first-hit share does not jump where a run restarts
+    (a counter lost on restart would make every parcel's next hit a "first")."""
+    if h["mIncFirst"].isna().all():
+        return [("first_hits", False, "history v1: no first-hit columns")]
+    out = []
+    worst = 0.0
+    for first, total in (("mIncFirst", "mInc"), ("mIncUpFirst", "mIncUp")):
+        f, t = h[first].to_numpy(float), h[total].to_numpy(float)
+        worst = max(worst, float(np.max((f - t) / np.maximum(np.abs(t), 1e-300), initial=0.0)),
+                    float(np.max(-f, initial=0.0)))
+    out.append(("first_le_total", worst <= FIRST_RTOL,
+                f"max excess of first over all impacts {worst:.2e} (mass, whole and upstream)"))
+    worst = 0.0
+    for first, total in (("EinFirst", "Ein"), ("EoutFirst", "Eout")):
+        f, t = h[first].to_numpy(float), h[total].to_numpy(float)
+        worst = max(worst, float(np.max((f - t) / np.maximum(np.abs(t), 1e-300), initial=0.0)))
+    out.append(("first_energy_le_total", worst <= FIRST_RTOL,
+                f"max excess of first-hit over all incoming/reflected energy {worst:.2e}"))
+    hist = float(blocks.loc[blocks["tally"] == "wallHits", "value"].sum())
+    inc = float(blocks.loc[blocks["tally"] == "wallYmInc", "value"].sum())
+    rel = _rel(hist, inc)
+    out.append(("hits_hist_sum", bool(rel <= BLOCK_RTOL),
+                f"hit-number histogram {hist:.10g} vs incident mass {inc:.10g} (rel {rel:.2e})"))
+    seg = h["segment"].to_numpy()
+    starts = np.flatnonzero(seg[1:] != seg[:-1]) + 1
+    worst_z, where = 0.0, None
+    for k in starts:
+        lo, hi = max(0, k - CONTINUITY_ROWS), min(len(h), k + CONTINUITY_ROWS)
+        if k - lo < 10 or hi - k < 10:
+            continue
+        before = _ratio_sem(h["mIncFirst"].to_numpy(float)[lo:k], h["mInc"].to_numpy(float)[lo:k])
+        after = _ratio_sem(h["mIncFirst"].to_numpy(float)[k:hi], h["mInc"].to_numpy(float)[k:hi])
+        sem = np.hypot(before[1], after[1])
+        z = abs(after[0] - before[0]) / sem if sem > 0 else 0.0
+        if z > worst_z:
+            worst_z, where = z, float(h["t"].iloc[k])
+    out.append(("segment_continuity", bool(worst_z <= CONTINUITY_SIGMA),
+                f"{len(starts)} restart(s); largest jump of the first-hit share "
+                f"{worst_z:.1f} sigma" + (f" at t = {where:.10g}" if where is not None else "")))
+    return out
+
+
 def _times(directory: Path) -> list[str]:
     out = []
     for entry in Path(directory).iterdir():
@@ -167,6 +226,8 @@ def check(case_dir: Path, test: str) -> list[Result]:
         field, time = _field(case_dir)
         return identity(h, t_start=average_start, t_end=float(time), field=field)
     _, blocks = diagio.read_blocks(case_dir)
+    if test == "first-hits":
+        return first_hit_checks(h, blocks)
     if test == "blocks":
         return block_checks(h, blocks)
     return history_checks(h) + block_checks(h, blocks) + [

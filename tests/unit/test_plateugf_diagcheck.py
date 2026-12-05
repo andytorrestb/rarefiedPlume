@@ -125,3 +125,46 @@ def test_wallhits_field_check(tmp_path):
     assert not diagcheck.wallhits_field_checks(tmp_path, plate=False)[1][1]   # free twin: all 0
     (tmp_path / "processor1" / "0.5" / "lagrangian" / "uniGas" / "wallHits").unlink()
     assert not diagcheck.wallhits_field_checks(tmp_path, plate=True)[0][1]    # missing on a rank
+
+
+def _v2_history(n=200, seg_at=100, jump=0.0):
+    import pandas as pd
+    rng = np.random.default_rng(1)
+    m = 1.0 + 0.1 * rng.random(n)
+    frac = 0.75 + 0.02 * rng.standard_normal(n)
+    frac[seg_at:] += jump
+    return pd.DataFrame({
+        "step": np.arange(1, n + 1), "t": np.arange(1, n + 1) * 1e-3, "dt": 1e-3,
+        "mInc": m, "mIncFirst": m * frac, "mIncUp": 0.9 * m, "mIncUpFirst": 0.9 * m * frac,
+        "Ein": 2 * m, "EinFirst": 2 * m * frac, "Eout": m, "EoutFirst": m * frac,
+        "segment": np.where(np.arange(n) < seg_at, "0", "0.1")})
+
+
+def _hits_blocks(total, off=0.0):
+    import pandas as pd
+    rows = [(0, 0.0, 0.2, 0.2, "wallYmInc", 0, 0, total),
+            (0, 0.0, 0.2, 0.2, "wallHits", 0, 0, 0.75 * total),
+            (0, 0.0, 0.2, 0.2, "wallHits", 1, 0, 0.25 * total * (1 + off))]
+    return pd.DataFrame(rows, columns=["block", "tStart", "tEnd", "sumDt", "tally", "i", "j", "value"])
+
+
+def test_first_hit_checks():
+    from plumetools.plateugf import diagcheck
+    h = _v2_history()
+    total = float(h["mInc"].sum())
+    ok = diagcheck.first_hit_checks(h, _hits_blocks(total))
+    assert [r[0] for r in ok] == ["first_le_total", "first_energy_le_total", "hits_hist_sum",
+                                  "segment_continuity"]
+    assert all(r[1] for r in ok), ok
+    bad = h.copy(); bad.loc[5, "mIncFirst"] = 2 * bad.loc[5, "mInc"]
+    assert not diagcheck.first_hit_checks(bad, _hits_blocks(total))[0][1]
+    assert not diagcheck.first_hit_checks(h, _hits_blocks(total, off=0.04))[2][1]   # 1 % of total
+    assert not diagcheck.first_hit_checks(_v2_history(jump=0.2), _hits_blocks(total))[3][1]
+
+
+def test_first_hit_checks_v1_history():
+    from plumetools.plateugf import diagcheck
+    h = _v2_history()
+    h["mIncFirst"] = np.nan
+    res = diagcheck.first_hit_checks(h, _hits_blocks(1.0))
+    assert len(res) == 1 and not res[0][1] and "v1" in res[0][2]
