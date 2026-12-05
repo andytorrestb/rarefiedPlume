@@ -133,12 +133,33 @@ def test_compare_writes_sphere_fields(tmp_path, monkeypatch):
     summary = json.loads(diagnostics.compare(free, plate, out, cai=False).read_text())
     assert summary["sphere_fields"] is not None and "no_sphere_fields" not in summary["flags"]
     assert {"1", "2"} <= set(summary["sphere_fields"]["free"])
-    for stem in ("geometry-density", "sphere-profiles", "sphere4-maps"):
+    for stem in ("geometry-density", "sphere-profiles", "sphere4-maps", "cone-section"):
         assert (out / f"{stem}.png").stat().st_size > 0
     assert (out / "sphere_profiles.csv").stat().st_size > 0
+    assert (out / "cone_section.csv").stat().st_size > 0
 
 
 def test_compare_no_sphere_fields_flag(tmp_path):
     free, plate = _pair(tmp_path)
     summary = json.loads(diagnostics.compare(free, plate, tmp_path / "o", cai=False).read_text())
     assert summary["sphere_fields"] is None and "no_sphere_fields" in summary["flags"]
+
+
+def test_cone_section_figure_written(tmp_path):
+    import numpy as np
+    from plumetools.plateugf import diagplots, spherefields as sf
+    from tests.unit.test_plateugf_spherefields import _exit
+    df = sf.cone_section(_toy_fields(), [1.0, 2.0, 4.0], 30.0, np.arange(0.0, 91.0, 10.0), exit_state=_exit())
+    p = diagplots.cone_section(df, df, 30.0, tmp_path / "cone-section.png")
+    assert p.stat().st_size > 0 and p.with_suffix(".pdf").stat().st_size > 0
+
+
+def test_cli_cone_theta_refused(tmp_path):
+    import pytest
+    from plumetools.plateugf import workflow
+    args = workflow.build_parser().parse_args(["diagnostics", "compare", "f", "p", "--cone-theta", "45"])
+    assert args.cone_theta == 45.0
+    assert workflow.build_parser().parse_args(["diagnostics", "compare", "f", "p"]).cone_theta == 30.0
+    for bad in ("95", "0"):
+        with pytest.raises(SystemExit):
+            workflow.main(["diagnostics", "compare", str(tmp_path), str(tmp_path), "--cone-theta", bad])

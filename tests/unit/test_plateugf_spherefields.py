@@ -76,3 +76,15 @@ def test_cold_cells_masked():
     assert got["T"][0] == 300.0 and got["Ma"][0] == 5.0
     assert np.isnan(got["T"][1]) and np.isnan(got["Ma"][1])
     assert got["n"][1] == 1e12
+
+
+def test_cone_section_points_on_circle():
+    from plumetools.plateugf import spherefields as sf
+    from tests.unit.test_plateugf_diagplots import _toy_fields
+    phi = np.arange(0.0, 91.0, 2.0)
+    df = sf.cone_section(_toy_fields(), [1.0, 2.0, 4.0], 30.0, phi, exit_state=_exit())
+    assert len(df) == 3 * len(phi)
+    assert {"radius", "phi", "n", "U_r", "T", "Ma", "Kn", "n_cai", "U_r_cai", "T_cai", "Ma_cai"} <= set(df)
+    for R in (1.0, 2.0, 4.0):
+        d = df[df["radius"] == R]
+        assert np.isclose(d["n_cai"].iloc[0], d["n_cai"].iloc[-1], rtol=1e-12)

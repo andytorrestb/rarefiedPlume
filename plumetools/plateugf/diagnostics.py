@@ -541,8 +541,10 @@ def _start(case_dir: Path, flags: list) -> float:
 
 
 def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = True,
-            cai: bool = True, fields: bool = True) -> Path:
-    """The matched comparison of one Kn_e: ``summary.json`` + CSVs (+ figures)."""
+            cai: bool = True, fields: bool = True, cone_theta: float = 30.0) -> Path:
+    """The matched comparison of one Kn_e: ``summary.json`` + CSVs (+ figures).
+    ``cone_theta``: half-angle [deg] of the cone whose circles on the spheres
+    ``cone-section`` draws."""
     from plumetools.plateugf import diagcheck
     free_dir, plate_dir, out_dir = Path(free_dir), Path(plate_dir), Path(out_dir)
     for case in (free_dir, plate_dir):
@@ -588,7 +590,7 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
             spheres = spherefields.collect(
                 free_dir, plate_dir, geom_f.sphere_radii,
                 spherefields.theta_centres(geom_f.n_theta, geom_f.theta_max_deg),
-                angular_free={f"{R:g}": sc for R, sc in ang_free_s.items()})
+                angular_free={f"{R:g}": sc for R, sc in ang_free_s.items()}, cone_theta=cone_theta)
         except (spherefields.FieldsMissing, FileNotFoundError, KeyError, ValueError) as exc:
             flags.append("no_sphere_fields")
             spheres = None
@@ -644,6 +646,8 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
     if spheres:
         pd.concat([df.assign(case=name) for name, df in spheres["profiles"].items()]).to_csv(
             out_dir / "sphere_profiles.csv", index=False)
+        pd.concat([spheres["cone"][name].assign(case=name, theta=spheres["cone"]["theta"])
+                   for name in ("free", "plate")]).to_csv(out_dir / "cone_section.csv", index=False)
     geom, _ = diagio.read_blocks(plate_dir)
     mult = diagio.symmetry_multiplicity(plate_dir)
     binned = []
@@ -675,6 +679,8 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                                       out_dir / "sphere-profiles.png")
             diagplots.sphere4_maps(spheres["maps"]["free"], spheres["maps"]["plate"],
                                    out_dir / "sphere4-maps.png")
+            diagplots.cone_section(spheres["cone"]["free"], spheres["cone"]["plate"],
+                                   spheres["cone"]["theta"], out_dir / "cone-section.png")
         diagplots.spanwise_cumulative(span_df, span, out_dir / "spanwise-cumulative.png")
         diagplots.plate_budget(cap, heat, out_dir / "plate-budget.png", first=first)
     return path

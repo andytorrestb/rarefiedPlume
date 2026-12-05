@@ -333,9 +333,18 @@ def build_parser() -> argparse.ArgumentParser:
     diag_compare.add_argument("--no-figures", action="store_true")
     diag_compare.add_argument("--no-fields", action="store_true",
                               help="skip the sphere-field sampling and its figures")
+    diag_compare.add_argument("--cone-theta", type=_cone_angle, default=30.0, metavar="DEG",
+                              help="half-angle of the cone cross-section (0 < DEG < 90; default 30)")
     diag_reproduce = diag_steps.add_parser("reproduce", help="acceptance A0 (read-only)")
     diag_reproduce.add_argument("case_dir", type=Path)
     return parser
+
+
+def _cone_angle(text: str) -> float:
+    value = float(text)
+    if not 0.0 < value < 90.0:
+        raise argparse.ArgumentTypeError(f"cone angle must be between 0 and 90 degrees, not {text}")
+    return value
 
 
 def diagnostics_reproduce(case_dir: Path) -> int:
@@ -350,7 +359,7 @@ def diagnostics_reproduce(case_dir: Path) -> int:
 
 
 def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
-                        figures: bool = True, fields: bool = True) -> int:
+                        figures: bool = True, fields: bool = True, cone_theta: float = 30.0) -> int:
     """``diagnostics compare``: exit 2 when a case has no plateDiagnostics output."""
     import json
     from plumetools.plateugf import diagio, diagnostics
@@ -358,7 +367,8 @@ def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
     if out is None:
         out = plate_dir.resolve().parent.parent / "results" / "diagnostics" / plate_dir.name.split("_")[0]
     try:
-        path = diagnostics.compare(free_dir, plate_dir, out, figures=figures, fields=fields)
+        path = diagnostics.compare(free_dir, plate_dir, out, figures=figures, fields=fields,
+                                   cone_theta=cone_theta)
     except diagio.DiagnosticsMissing as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
         return 2
@@ -375,7 +385,7 @@ def main(argv=None) -> int:
         return diagnostics_reproduce(args.case_dir)
     if args.step == "diagnostics":
         return diagnostics_compare(args.free_dir, args.plate_dir, args.out, not args.no_figures,
-                                   not args.no_fields)
+                                   not args.no_fields, args.cone_theta)
     if args.step == "diag-check":
         from plumetools.plateugf import diagcheck
         return diagcheck.main([str(args.case_dir), "--test", args.test])

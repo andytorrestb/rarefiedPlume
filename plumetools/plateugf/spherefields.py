@@ -185,6 +185,22 @@ def sphere_map(case_dir: Path, radius: float, theta_deg: np.ndarray, phi_deg: np
     return {"theta": np.asarray(theta_deg, float), "phi": np.asarray(phi_deg, float), **got}
 
 
+def cone_section(data: dict, radii, theta_deg: float, phi_deg: np.ndarray, *,
+                 exit_state) -> pd.DataFrame:
+    """Fields on the circles a cone of half-angle ``theta_deg`` about the nozzle
+    axis cuts on each sphere (radius R sin θ, at x = R cos θ), over azimuth φ of the
+    modelled quarter, with Cai at the same points (constant in φ)."""
+    phi_deg = np.asarray(phi_deg, float)
+    rows = []
+    for radius in radii:
+        points = map_points(float(radius), np.array([float(theta_deg)]), phi_deg)[0]
+        sim, cai = _at(data, points), cai_at(points, exit_state)
+        rows.append(pd.DataFrame({"radius": float(radius), "phi": phi_deg,
+                                  **{k: sim[k] for k in ("n", "U_r", "T", "Ma", "Kn")},
+                                  **{f"{k}_cai": cai[k] for k in ("n", "U_r", "T", "Ma")}}))
+    return pd.concat(rows, ignore_index=True)
+
+
 def _at_theta(df: pd.DataFrame, theta: float, column: str) -> float:
     if not np.isfinite(theta) or df.empty:
         return float("nan")
@@ -193,7 +209,7 @@ def _at_theta(df: pd.DataFrame, theta: float, column: str) -> float:
 
 def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
             angular_free: dict | None = None, map_radius: float | None = None,
-            phi_deg: np.ndarray | None = None) -> dict:
+            phi_deg: np.ndarray | None = None, cone_theta: float = 30.0) -> dict:
     """Everything the sphere figures and ``summary.json["sphere_fields"]`` need, for
     the free twin and the plate case (same points, Cai from the free twin's exit)."""
     free_data, plate_data = read_fields(free_dir), read_fields(plate_dir)
@@ -204,6 +220,9 @@ def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
     phi_deg = np.arange(0.0, 90.0 + 1e-9, 2.0) if phi_deg is None else phi_deg
     maps = {name: sphere_map(d, map_radius, theta_deg, phi_deg, data=data)
             for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
+    cone = {"theta": float(cone_theta),
+            **{name: cone_section(data, radii, cone_theta, phi_deg, exit_state=exit_state)
+               for name, data in (("free", free_data), ("plate", plate_data))}}
     summary = {}
     for name, df in profiles.items():
         summary[name] = {}
@@ -222,7 +241,7 @@ def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
                     "n_over_free_theta90": _at_theta(d, t90, "n") / _at_theta(f, t90, "n")
                     if len(f) else float("nan")}
             summary[name][key] = per
-    return {"profiles": profiles, "maps": maps, "map_radius": map_radius,
+    return {"profiles": profiles, "maps": maps, "map_radius": map_radius, "cone": cone,
             "data": {"free": free_data, "plate": plate_data},
             "n0": float(exit_state.number_density_per_m3),
             "nozzle_radius": 0.5 * float(exit_state.diameter_m), "summary": summary}

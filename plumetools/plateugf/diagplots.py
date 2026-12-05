@@ -16,6 +16,8 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
                           with the sphere arcs, the plate, the virtual plate, the exit
     sphere-profiles       n, U_r, T, Ma, Kn against theta on each sphere, both planes
     sphere4-maps          the same fields over theta x azimuth on the largest sphere
+    cone-section          the circles a theta cone cuts on the spheres: rings seen
+                          down the axis (n), and n, U_r, T, Kn around each circle
 
 Colours: Okabe-Ito blue (free twin) and vermillion (plate run), validated for
 colour-vision deficiency; Cai is black. Every series is in the legend.
@@ -314,4 +316,69 @@ def sphere4_maps(free: dict, plate: dict, out: Path) -> Path:
         ax.set_xlabel(r"azimuth $\varphi$ [deg] (0 = y-plane)")
     for ax in axes[:, 0]:
         ax.set_ylabel(r"$\theta$ [deg]")
+    return _save(fig, out)
+
+
+def _full_circle(phi: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The modelled quarter (φ from +y to +z) mirrored across both symmetry planes
+    to the whole circle: angle from +y, counter-clockwise towards +z, in degrees."""
+    phi, values = np.asarray(phi, float), np.asarray(values, float)
+    ang = np.concatenate([phi, 180.0 - phi[::-1], 180.0 + phi, 360.0 - phi[::-1]])
+    val = np.concatenate([values, values[::-1], values, values[::-1]])
+    keep = np.r_[True, np.diff(ang) > 1e-9]
+    return ang[keep], val[keep]
+
+
+def cone_section(free: pd.DataFrame, plate: pd.DataFrame, theta: float, out: Path) -> Path:
+    """Top: the circles a cone of half-angle θ cuts on each sphere, seen down the
+    nozzle axis (y right, z up), as rings coloured by n, free twin and plate case
+    on one colour scale. Bottom: n, U_r, T, Kn against azimuth around each circle,
+    plate solid, free dashed, Cai dotted; one colour per radius."""
+    from matplotlib.colors import LogNorm
+    radii = sorted(free["radius"].unique())
+    fig = plt.figure(figsize=(9.0, 6.4), constrained_layout=True)
+    grid = fig.add_gridspec(2, 4, height_ratios=[1.25, 1.0])
+    rings = [fig.add_subplot(grid[0, 0:2], projection="polar"),
+             fig.add_subplot(grid[0, 2:4], projection="polar")]
+    n_all = np.concatenate([np.asarray(d["n"], float) for d in (free, plate)])
+    pos = n_all[np.isfinite(n_all) & (n_all > 0)]
+    norm = LogNorm(pos.min(), pos.max()) if pos.size else LogNorm(1.0, 10.0)
+    width = 0.35 * min(np.diff([0.0] + [R * math.sin(math.radians(theta)) for R in radii]))
+    im = None
+    for ax, (name, df) in zip(rings, (("free", free), ("plate", plate))):
+        for R in radii:
+            d = df[df["radius"] == R]
+            ang, val = _full_circle(d["phi"].to_numpy(), d["n"].to_numpy())
+            mid = np.radians(ang)
+            edges = np.concatenate([[mid[0] - 0.5 * (mid[1] - mid[0])], 0.5 * (mid[1:] + mid[:-1]),
+                                    [mid[-1] + 0.5 * (mid[-1] - mid[-2])]])
+            r = R * math.sin(math.radians(theta))
+            im = ax.pcolormesh(edges, [r - width, r + width], np.ma.masked_invalid(val[None, :]),
+                               norm=norm, cmap="viridis", shading="flat", rasterized=True)
+            ax.text(math.radians(45.0), r + width, f"{R:g} m", fontsize=7, color="0.2")
+        ax.set_ylim(0.0, max(radii) * math.sin(math.radians(theta)) + 2 * width)
+        ax.set_xticks(np.radians([0, 90, 180, 270]), ["+y", "+z", "−y", "−z"])
+        ax.set_yticklabels([])
+        ax.set_title(f"{SOURCE_LABEL[name]}, θ = {theta:g}°", fontsize=9)
+    fig.colorbar(im, ax=rings, label="n [m$^{-3}$]", shrink=0.8)
+    colours = plt.cm.viridis(np.linspace(0.0, 0.8, len(radii)))
+    for c, (key, label, log) in enumerate((("n", "n [m$^{-3}$]", True), ("U_r", "$U_r$ [m/s]", False),
+                                           ("T", "$T_{tr}$ [K]", False), ("Kn", "Kn$_{GLL}$", True))):
+        ax = fig.add_subplot(grid[1, c])
+        for colour, R in zip(colours, radii):
+            p, f = plate[plate["radius"] == R], free[free["radius"] == R]
+            ax.plot(p["phi"], p[key], color=colour, lw=1.2)
+            ax.plot(f["phi"], f[key], color=colour, lw=1.0, ls="--")
+            if f"{key}_cai" in f:
+                ax.plot(f["phi"], f[f"{key}_cai"], color=colour, lw=0.8, ls=":")
+        if log:
+            ax.set_yscale("log")
+        ax.set_xlabel(r"azimuth $\varphi$ [deg]")
+        ax.set_ylabel(label)
+        ax.set_xticks([0, 45, 90])
+    handles = ([Line2D([], [], color=c, label=f"R = {R:g} m") for c, R in zip(colours, radii)]
+               + [Line2D([], [], color="0.3", ls="-", label="plate"),
+                  Line2D([], [], color="0.3", ls="--", label="free twin"),
+                  Line2D([], [], color="0.3", ls=":", label="Cai")])
+    fig.legend(handles=handles, loc="outside lower center", ncol=len(handles), fontsize=7, frameon=False)
     return _save(fig, out)
