@@ -1,5 +1,10 @@
 # Plate-diagnostics pilot — acceptance
 
+**Update 2026-12-05 (v2):** the plate cases were rerun with `plate-diagnostics-v2`
+(8ba0451: per-parcel wall-hit counter, first-hit tallies); see "v2 rerun" at the end.
+The sections up to "Caveat" are the v1 pilot (2026-12-04), whose output is kept in
+`Cases/Kn100_zD25.v1` and `Cases/Kn0p01_zD25.v1`.
+
 Solver: uniGasFoam-diag `plate-diagnostics-v1` (c1a7cf8). Cases: `Cases/Kn100_zD25`,
 `Kn100_free`, `Kn0p01_zD25` and `Kn0p01_free` (H/D_e = 25).
 
@@ -101,4 +106,70 @@ The history column `ShearAbsUp` sums per-step |τ| over faces; per-step sampling
 biases it upward (Kn0p01: 0.713 N against 0.422 N from the time-averaged field). Use the
 field shear (`shear.shear_abs_field`) as the shear load; `ShearAbsUp` is only for
 settling and trend.
+
+## v2 rerun (2026-12-05)
+
+Solver `plate-diagnostics-v2` (8ba0451). Plate cases regenerated clean (a v2 history
+cannot continue a v1 one); free twins not rerun (they have no wall).
+
+| job | what |
+|---|---|
+| 87526 | build 8ba0451 (production md5 unchanged) |
+| 87527 / 87528 | smoke Kn100_zD25 16/16 PASS, Kn100_free 12/12 PASS |
+| 87552 | restart with 12 → 8 rank re-split, 17/17 PASS (first-hit share continuous, 1.6 σ) |
+| 87553 / 87554 | cost, whole node: +6.1 % (plate) / +4.4 % (free) solver CPU |
+| 87584 | pilot rerun Kn100_zD25, Kn0p01_zD25: 32/32 checks PASS (incl. `wallhits-field`, `first-hits`) |
+| 87585, 87828, 87837, 87842, 87844 | `runCompare.sh`, flags none (later runs add the figures below) |
+
+### A2 again: v2 loads vs production — PASS (also the passivity check)
+
+Same window and method as A2 above (t = 0.0597494 → 0.0896309 s, ×4, 20 batches; the
+same script reproduces the v1 rows of A2 to rounding).
+
+| | v2 pilot | production | diff | in σ |
+|---|---|---|---|---|
+| Kn100 normal force [N] | 1.080379e-4 ± 4.1e-8 | 1.080533e-4 | −1.4e-4 | −0.38 |
+| Kn100 heat [W] | 0.0274358 ± 1.2e-5 | 0.0274513 | −5.7e-4 | −1.33 |
+| Kn0p01 normal force [N] | 1.044358 ± 4.6e-4 | 1.044623 | −2.5e-4 | −0.58 |
+| Kn0p01 heat [W] | 206.952 ± 0.14 | 207.058 | −5.1e-4 | −0.75 |
+| Kn100 shear ∫\|τ\| [N] | 3.01679e-5 | 3.01568e-5 | +3.7e-4 | (no σ: field) |
+| Kn0p01 shear ∫\|τ\| [N] | 0.421752 | 0.421814 | −1.5e-4 | (no σ: field) |
+
+All within 2σ: the hit counter and the first-hit tallies do not change the plate loads.
+
+### First hits
+
+Each parcel carries the number of times it has hit the wall; an impact is a *first
+hit* when that number is 0. Fractions are of the injected mass flow; ± batch SEM.
+
+| | Kn100 | Kn0p01 |
+|---|---|---|
+| first-hit fraction (whole plate = upstream face) | 0.9899 ± 0.0004 | 0.7314 ± 0.0003 |
+| impacts per arriving molecule | 1.0001 ± 0.0005 | 1.827 ± 0.001 |
+| impacts that are hit no. 1 / 2 / 3 / 4 / ≥5 | 99.99 % / 0.01 % / – | 54.7 / 24.1 / 11.0 / 5.2 / 5.0 % |
+| energy delivered per kg, first hits [kJ/kg] | 282.6 | 206.6 |
+| … repeat hits [kJ/kg] | 131.7 | 98.9 |
+| Cai [kJ/kg] | 282.7 | 282.7 |
+| ln(ṁ_first / ṁ_Cai), ln(e_first / e_Cai) | +0.006, −0.0004 | −0.297, −0.313 |
+
+So mass is not created: at Kn0p01 only 73 % of the injected molecules reach the plate
+on their first flight (Cai: 99 %), and those that do return for 1.8 impacts each on
+average — the 1.34 × incident mass of the v1 report is repeat impacts. Kn100 matches
+Cai on every count.
+
+### Figures added (per Kn in `results/diagnostics/<Kn>/`, across Kn in `family/`)
+
+- `plate-budget` — first-hit arrival and energy per kg beside the totals and Cai.
+- `geometry-density` — n/n0 on the symmetry planes with the spheres and the plate.
+- `sphere-profiles`, `sphere4-maps`, `sphere-3d-<field>`, `sphere-quarters-<field>` —
+  n, U_r, U_θ, U_⊥, α, T, Ma, Kn on the 1, 2, 4 m spheres (profiles, maps, 3-D).
+- `cone-section` — the circles a 30° cone cuts on the spheres.
+- `ray-profiles` — the same fields along rays at θ = 5–80° to the plate face.
+- `family/sphere-family`, `family/ray-family`, `family/sphere_family.csv` — every Kn
+  over Cai's: collision effect (`rms_ln_free`, `alpha_free`), reach of the plate
+  (`theta10`, `backflow`, `ur_axis_ratio`), spread (`theta50_*`, `theta90_*`).
+
+In plate cases the cell-averaged velocities and T mix outgoing and reflected gas where
+both are present (T up to 8 × Cai is that mixture, not heating); the angular tally and
+the first-hit numbers count molecules and do not have that limitation.
 
