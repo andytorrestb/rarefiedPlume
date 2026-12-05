@@ -335,6 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
                               help="skip the sphere-field sampling and its figures")
     diag_compare.add_argument("--cone-theta", type=_cone_angle, default=30.0, metavar="DEG",
                               help="half-angle of the cone cross-section (0 < DEG < 90; default 30)")
+    diag_compare.add_argument("--ray-thetas", type=_ray_angles, default=(5.0, 10.0, 20.0, 40.0, 60.0, 80.0),
+                              metavar="DEG,DEG,...",
+                              help="angles of the ray profiles from the nozzle axis (default 5,10,20,40,60,80)")
     diag_family = diag_steps.add_parser("family", help="sphere profiles across Kn cases")
     diag_family.add_argument("results_dir", type=Path, nargs="?", default=Path("results/diagnostics"),
                              help="holds one <Kn>/ directory per compared pair (default results/diagnostics)")
@@ -350,6 +353,10 @@ def _cone_angle(text: str) -> float:
     return value
 
 
+def _ray_angles(text: str) -> tuple:
+    return tuple(_cone_angle(t) for t in text.split(",") if t.strip())
+
+
 def diagnostics_reproduce(case_dir: Path) -> int:
     """``diagnostics reproduce``: A0 table; exit 1 unless every stored load is reproduced."""
     from plumetools.plateugf import diagnostics
@@ -362,7 +369,8 @@ def diagnostics_reproduce(case_dir: Path) -> int:
 
 
 def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
-                        figures: bool = True, fields: bool = True, cone_theta: float = 30.0) -> int:
+                        figures: bool = True, fields: bool = True, cone_theta: float = 30.0,
+                        ray_thetas=None) -> int:
     """``diagnostics compare``: exit 2 when a case has no plateDiagnostics output."""
     import json
     from plumetools.plateugf import diagio, diagnostics
@@ -371,7 +379,7 @@ def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
         out = plate_dir.resolve().parent.parent / "results" / "diagnostics" / plate_dir.name.split("_")[0]
     try:
         path = diagnostics.compare(free_dir, plate_dir, out, figures=figures, fields=fields,
-                                   cone_theta=cone_theta)
+                                   cone_theta=cone_theta, ray_thetas=ray_thetas)
     except diagio.DiagnosticsMissing as exc:
         print(f"FAILED: {exc}", file=sys.stderr)
         return 2
@@ -397,7 +405,7 @@ def main(argv=None) -> int:
         return diagnostics_reproduce(args.case_dir)
     if args.step == "diagnostics":
         return diagnostics_compare(args.free_dir, args.plate_dir, args.out, not args.no_figures,
-                                   not args.no_fields, args.cone_theta)
+                                   not args.no_fields, args.cone_theta, args.ray_thetas)
     if args.step == "diag-check":
         from plumetools.plateugf import diagcheck
         return diagcheck.main([str(args.case_dir), "--test", args.test])

@@ -138,6 +138,8 @@ def test_compare_writes_sphere_fields(tmp_path, monkeypatch):
         assert (out / f"{stem}.png").stat().st_size > 0
     assert (out / "sphere_profiles.csv").stat().st_size > 0
     assert (out / "cone_section.csv").stat().st_size > 0
+    assert (out / "ray-profiles.png").stat().st_size > 0
+    assert (out / "ray_profiles.csv").stat().st_size > 0
 
 
 def test_compare_no_sphere_fields_flag(tmp_path):
@@ -197,3 +199,24 @@ def test_sphere_3d_no_plate_and_all_nan(tmp_path):
     geom = {"radii": [1.0, 2.0, 4.0], "plate": None}
     assert diagplots.sphere_3d(maps, maps, geom, "n", tmp_path / "a.png").stat().st_size > 0
     assert diagplots.sphere_quarters(maps, maps, geom, "U_r", tmp_path / "b.png").stat().st_size > 0
+
+
+def test_ray_profiles_figure_written(tmp_path):
+    from plumetools.plateugf import diagplots, spherefields as sf
+    from tests.unit.test_plateugf_spherefields import _exit
+    plate = (3.0, 3.25, 17.07, 5.94)
+    df = sf.ray_profiles(_toy_fields(), (5.0, 40.0, 80.0), exit_state=_exit(), plate=plate, n_points=40)
+    geom = {"radii": [1.0, 2.0, 4.0], "plate": plate}
+    p = diagplots.ray_profiles(df, df, geom, tmp_path / "ray-profiles.png")
+    assert p.stat().st_size > 0 and p.with_suffix(".pdf").stat().st_size > 0
+
+
+def test_cli_ray_thetas():
+    import pytest
+    from plumetools.plateugf import workflow
+    parse = workflow.build_parser().parse_args
+    assert parse(["diagnostics", "compare", "f", "p", "--ray-thetas", "5,40"]).ray_thetas == (5.0, 40.0)
+    assert parse(["diagnostics", "compare", "f", "p"]).ray_thetas == (5.0, 10.0, 20.0, 40.0, 60.0, 80.0)
+    for bad in ("0,40", "5,90"):
+        with pytest.raises(SystemExit):
+            parse(["diagnostics", "compare", "f", "p", "--ray-thetas", bad])

@@ -21,6 +21,8 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
     sphere-3d-<field>     the spheres in 3-D, the modelled quarter mirrored to the
                           forward half, nested and cut open towards the viewer
     sphere-quarters-<field>  each sphere alone, the modelled quarter only
+    ray-profiles          n, U_r, U_theta, U_perp, alpha, T along rays from the
+                          nozzle at fixed theta, free twin, plate case and Cai
     sphere-family         n, U_r, T over Cai's against theta on each sphere, every
                           Kn case (plate solid, free dashed)
 
@@ -591,5 +593,55 @@ def sphere_family(cases: dict, out: Path) -> Path:
                + [Line2D([], [], color="0.3", ls="-", label="plate"),
                   Line2D([], [], color="0.3", ls="--", label="free twin"),
                   Line2D([], [], color=CAI, ls=":", label="Cai")])
+    fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
+    return _save(fig, out)
+
+
+#: ray-profiles rows: key, label, log axis.
+RAY_ROWS = (("n", "n [m$^{-3}$]", True), ("U_r", "$U_r$ [m/s]", False),
+            ("U_theta", r"$U_\theta$ [m/s]", False), ("U_perp", r"$U_\perp$ [m/s]", False),
+            ("alpha", r"$\alpha$ [deg]", False), ("T", "$T_{tr}$ [K]", False))
+
+
+def ray_profiles(free: pd.DataFrame, plate: pd.DataFrame, geom: dict, out: Path) -> Path:
+    """Columns: the rays (θ from the nozzle axis); rows n, U_r, U_θ, U_⊥, α, T
+    against distance R from the exit centre (log). Free twin, plate case, Cai;
+    solid y-plane (z = 0), dashed z-plane (y = 0). Grey verticals: the spheres;
+    black bar at the end: the ray meets the plate face."""
+    from plumetools.plateugf.spherefields import ray_end
+    thetas = sorted(plate["theta"].unique())
+    fig, axes = plt.subplots(len(RAY_ROWS), len(thetas), figsize=(2.3 * len(thetas), 1.6 * len(RAY_ROWS)),
+                             sharex="col", squeeze=False, constrained_layout=True)
+    for c, theta in enumerate(thetas):
+        for plane, ls in (("y", "-"), ("z", "--")):
+            for df, colour, cai in ((free, FREE, False), (plate, PLATE, False), (free, CAI, True)):
+                d = df[(df["theta"] == theta) & (df["plane"] == plane)]
+                for r, (key, _, _) in enumerate(RAY_ROWS):
+                    column = f"{key}_cai" if cai else key
+                    if column in d:
+                        axes[r, c].plot(d["R"], d[column], color=colour, ls=ls,
+                                        lw=0.9 if cai else 1.1)
+            end = ray_end(theta, plane, geom.get("plate"), np.inf)
+            if np.isfinite(end):
+                for r in range(len(RAY_ROWS)):
+                    axes[r, c].axvline(end, color="k", lw=1.6 if plane == "y" else 0.8, ls=ls, alpha=0.7)
+        for r, (key, label, log) in enumerate(RAY_ROWS):
+            ax = axes[r, c]
+            ax.set_xscale("log")
+            if log:
+                ax.set_yscale("log")
+            for R in geom.get("radii", []):
+                ax.axvline(R, color="0.75", lw=0.6, zorder=0)
+            if c == 0:
+                ax.set_ylabel(label)
+        axes[0, c].set_title(rf"$\theta = {theta:g}^\circ$", fontsize=9)
+        axes[-1, c].set_xlabel("R [m]")
+    handles = [Line2D([], [], color=FREE, label=SOURCE_LABEL["free"]),
+               Line2D([], [], color=PLATE, label=SOURCE_LABEL["plate"]),
+               Line2D([], [], color=CAI, label="Cai"),
+               Line2D([], [], color="0.4", ls="-", label="y-plane (z = 0)"),
+               Line2D([], [], color="0.4", ls="--", label="z-plane (y = 0)"),
+               Line2D([], [], color="0.75", label="spheres"),
+               Line2D([], [], color="k", lw=1.6, label="plate face")]
     fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
     return _save(fig, out)

@@ -63,6 +63,15 @@ def _raw(case_dir: Path) -> dict:
     return yaml.safe_load((Path(case_dir) / "case.yaml").read_text(encoding="utf-8")) or {}
 
 
+def _plate_tuple(plate_dir: Path) -> tuple | None:
+    """(x_face, x_back, half_y, half_z) of the plate from case.yaml, None without one."""
+    raw = _raw(plate_dir).get("plate") or {}
+    if not raw:
+        return None
+    x0 = float(raw["standoff_m"])
+    return (x0, x0 + float(raw.get("thickness_m", 0.0)), 0.5 * float(raw["size_y_m"]), 0.5 * float(raw["size_z_m"]))
+
+
 def _window_blocks(blocks: pd.DataFrame, t0: float) -> pd.DataFrame:
     t0 = diagio.snap_time(pd.DataFrame({"t": blocks["tStart"]}), t0)
     return blocks[blocks["tStart"] >= t0 * (1 - diagio.TIME_RTOL)]
@@ -541,10 +550,12 @@ def _start(case_dir: Path, flags: list) -> float:
 
 
 def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = True,
-            cai: bool = True, fields: bool = True, cone_theta: float = 30.0) -> Path:
+            cai: bool = True, fields: bool = True, cone_theta: float = 30.0,
+            ray_thetas=None) -> Path:
     """The matched comparison of one Kn_e: ``summary.json`` + CSVs (+ figures).
     ``cone_theta``: half-angle [deg] of the cone whose circles on the spheres
-    ``cone-section`` draws."""
+    ``cone-section`` draws. ``ray_thetas``: angles [deg] of the rays ``ray-profiles``
+    draws (default :data:`plumetools.plateugf.spherefields.RAY_THETAS`)."""
     from plumetools.plateugf import diagcheck
     free_dir, plate_dir, out_dir = Path(free_dir), Path(plate_dir), Path(out_dir)
     for case in (free_dir, plate_dir):
@@ -590,7 +601,9 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
             spheres = spherefields.collect(
                 free_dir, plate_dir, geom_f.sphere_radii,
                 spherefields.theta_centres(geom_f.n_theta, geom_f.theta_max_deg),
-                angular_free={f"{R:g}": sc for R, sc in ang_free_s.items()}, cone_theta=cone_theta)
+                angular_free={f"{R:g}": sc for R, sc in ang_free_s.items()}, cone_theta=cone_theta,
+                plate=_plate_tuple(plate_dir),
+                ray_thetas=tuple(ray_thetas) if ray_thetas else spherefields.RAY_THETAS)
         except (spherefields.FieldsMissing, FileNotFoundError, KeyError, ValueError) as exc:
             flags.append("no_sphere_fields")
             spheres = None
@@ -648,6 +661,8 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
             out_dir / "sphere_profiles.csv", index=False)
         pd.concat([spheres["cone"][name].assign(case=name, theta=spheres["cone"]["theta"])
                    for name in ("free", "plate")]).to_csv(out_dir / "cone_section.csv", index=False)
+        pd.concat([spheres["rays"][name].assign(case=name) for name in ("free", "plate")]).to_csv(
+            out_dir / "ray_profiles.csv", index=False)
     geom, _ = diagio.read_blocks(plate_dir)
     mult = diagio.symmetry_multiplicity(plate_dir)
     binned = []
@@ -681,6 +696,8 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                                    out_dir / "sphere4-maps.png")
             diagplots.cone_section(spheres["cone"]["free"], spheres["cone"]["plate"],
                                    spheres["cone"]["theta"], out_dir / "cone-section.png")
+            diagplots.ray_profiles(spheres["rays"]["free"], spheres["rays"]["plate"], geom,
+                                   out_dir / "ray-profiles.png")
             from plumetools.plateugf.spherefields import FIELDS
             for key, _, _ in FIELDS:
                 for draw, stem in ((diagplots.sphere_3d, "sphere-3d"),
