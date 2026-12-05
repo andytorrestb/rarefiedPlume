@@ -21,6 +21,8 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
     sphere-3d-<field>     the spheres in 3-D, the modelled quarter mirrored to the
                           forward half, nested and cut open towards the viewer
     sphere-quarters-<field>  each sphere alone, the modelled quarter only
+    sphere-family         n, U_r, T over Cai's against theta on each sphere, every
+                          Kn case (plate solid, free dashed)
 
 Colours: Okabe-Ito blue (free twin) and vermillion (plate run), validated for
 colour-vision deficiency; Cai is black. Every series is in the legend.
@@ -509,4 +511,45 @@ def sphere_quarters(free: dict, plate: dict, geom: dict, key: str, out: Path) ->
             _style_3d(ax, (0.0, lim), lim, quarter_only=True)
             ax.set_title(f"{SOURCE_LABEL[name]}, R = {R:g} m", fontsize=8)
     fig.colorbar(ScalarMappable(norm=norm, cmap="viridis"), ax=axes, label=_label(key), shrink=0.6)
+    return _save(fig, out)
+
+
+def sphere_family(cases: dict, out: Path) -> Path:
+    """Columns: the spheres; rows n/n_Cai (log), U_r/U_r,Cai, T/T_Cai; one colour
+    per Kn case (sequential in log Kn), plate solid, free twin dashed; 1 = Cai.
+    ``cases``: :func:`plumetools.plateugf.spherefamily.load`."""
+    rows = (("n", r"$n / n_\mathrm{Cai}$", True), ("U_r", r"$U_r / U_{r,\mathrm{Cai}}$", False),
+            ("T", r"$T_{tr} / T_\mathrm{Cai}$", False))
+    radii = sorted({float(r) for c in cases.values() for r in c["profiles"]["radius"].unique()})
+    kns = np.log10([c["kn"] for c in cases.values()])
+    span = (kns.max() - kns.min()) or 1.0
+    colours = {name: plt.cm.viridis(0.85 * (math.log10(c["kn"]) - kns.min()) / span)
+               for name, c in cases.items()}
+    fig, axes = plt.subplots(len(rows), len(radii), figsize=(2.7 * len(radii), 2.0 * len(rows)),
+                             sharex=True, squeeze=False, constrained_layout=True)
+    for name, c in cases.items():
+        prof = c["profiles"]
+        for j, R in enumerate(radii):
+            for kind, ls in (("plate", "-"), ("free", "--")):
+                d = prof[(prof["case"] == kind) & (prof["radius"] == R)].sort_values("theta")
+                for i, (key, _, _) in enumerate(rows):
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        y = d[key].to_numpy() / d[f"{key}_cai"].to_numpy()
+                    y = np.where(np.isfinite(y), y, np.nan)
+                    axes[i, j].plot(d["theta"], y, color=colours[name], ls=ls, lw=1.1)
+    for j, R in enumerate(radii):
+        axes[0, j].set_title(rf"$R = {R:g}$ m", fontsize=9)
+        axes[-1, j].set_xlabel(r"$\theta$ [deg]")
+        for i, (_, label, log) in enumerate(rows):
+            axes[i, j].axhline(1.0, color=CAI, lw=0.7, ls=":")
+            if log:
+                axes[i, j].set_yscale("log")
+            if j == 0:
+                axes[i, j].set_ylabel(label)
+    handles = ([Line2D([], [], color=colours[n], label=n.replace("Kn", "Kn = ").replace("p", "."))
+                for n in cases]
+               + [Line2D([], [], color="0.3", ls="-", label="plate"),
+                  Line2D([], [], color="0.3", ls="--", label="free twin"),
+                  Line2D([], [], color=CAI, ls=":", label="Cai")])
+    fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
     return _save(fig, out)

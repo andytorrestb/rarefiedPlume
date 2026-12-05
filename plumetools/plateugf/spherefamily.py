@@ -85,3 +85,20 @@ def metrics(case: dict) -> pd.DataFrame:
                      "backflow": back,
                      "ur_axis_ratio": float(u_plate / u_free) if u_free else float("nan")})
     return pd.DataFrame(rows)
+
+
+def write(results_dir: Path, out_dir: Path | None = None) -> Path:
+    """``sphere_family.csv`` and ``sphere-family.png`` in ``results_dir/family``
+    (or ``out_dir``); the CSV path. FileNotFoundError when no case is complete."""
+    from plumetools.plateugf import diagplots
+    results_dir = Path(results_dir)
+    out_dir = Path(out_dir) if out_dir else results_dir / "family"
+    cases = load(results_dir)
+    if not cases:
+        raise FileNotFoundError(f"{results_dir}: no Kn case with sphere_profiles.csv and angular.csv")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table = pd.concat([metrics(c).assign(case=name) for name, c in cases.items()], ignore_index=True)
+    csv = out_dir / "sphere_family.csv"
+    table.to_csv(csv, index=False)
+    diagplots.sphere_family(cases, out_dir / "sphere-family.png")
+    return csv

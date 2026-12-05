@@ -91,3 +91,34 @@ def test_load_skips_incomplete(tmp_path, capsys):
     cases = sfam.load(tmp_path)
     assert list(cases) == ["Kn100"]
     assert "Kn0p01" in capsys.readouterr().out
+
+
+def test_family_figure_two_cases(tmp_path):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    _write_case(tmp_path, "Kn0p01", free_factor=0.5)
+    p = diagplots.sphere_family(sfam.load(tmp_path), tmp_path / "out" / "sphere-family.png")
+    assert p.stat().st_size > 0 and p.with_suffix(".pdf").stat().st_size > 0
+
+
+def test_family_figure_one_case(tmp_path):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    p = diagplots.sphere_family(sfam.load(tmp_path), tmp_path / "f.png")
+    assert p.stat().st_size > 0
+
+
+def test_write_outputs(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    _write_case(tmp_path, "Kn0p01")
+    csv = sfam.write(tmp_path)
+    assert csv == tmp_path / "family" / "sphere_family.csv"
+    df = pd.read_csv(csv)
+    assert len(df) == 4 and list(df["kn"].unique()) == [0.01, 100.0]
+    assert (tmp_path / "family" / "sphere-family.png").stat().st_size > 0
+
+
+def test_cli_family_empty_exits_2(tmp_path):
+    from plumetools.plateugf import workflow
+    assert workflow.main(["diagnostics", "family", str(tmp_path)]) == 2

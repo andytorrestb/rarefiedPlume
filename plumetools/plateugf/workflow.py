@@ -335,6 +335,9 @@ def build_parser() -> argparse.ArgumentParser:
                               help="skip the sphere-field sampling and its figures")
     diag_compare.add_argument("--cone-theta", type=_cone_angle, default=30.0, metavar="DEG",
                               help="half-angle of the cone cross-section (0 < DEG < 90; default 30)")
+    diag_family = diag_steps.add_parser("family", help="sphere profiles across Kn cases")
+    diag_family.add_argument("results_dir", type=Path, nargs="?", default=Path("results/diagnostics"),
+                             help="holds one <Kn>/ directory per compared pair (default results/diagnostics)")
     diag_reproduce = diag_steps.add_parser("reproduce", help="acceptance A0 (read-only)")
     diag_reproduce.add_argument("case_dir", type=Path)
     return parser
@@ -381,6 +384,15 @@ def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
 
+    if args.step == "diagnostics" and args.diag_step == "family":
+        from plumetools.plateugf import spherefamily
+        try:
+            csv = spherefamily.write(args.results_dir)
+        except FileNotFoundError as exc:
+            print(f"FAILED: {exc}", file=sys.stderr)
+            return 2
+        print(f"    wrote {csv} and {csv.with_name('sphere-family.png')}")
+        return 0
     if args.step == "diagnostics" and args.diag_step == "reproduce":
         return diagnostics_reproduce(args.case_dir)
     if args.step == "diagnostics":

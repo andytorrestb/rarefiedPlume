@@ -44,5 +44,9 @@ for kn in $PAIRS; do
     python -m plumetools.plateugf diagnostics compare "$ROOT/${kn}_free" "$ROOT/${kn}_zD25" \
         || { rc=$?; printf 'FAILED: %s (exit %d)\n' "$kn" "$rc" >&2; STATUS=$rc; }
 done
+# every compared Kn side by side (results/diagnostics/family/), not only this run's PAIRS
+printf '\n### family\n'
+python -m plumetools.plateugf diagnostics family results/diagnostics \
+    || { printf 'FAILED: diagnostics family\n' >&2; STATUS=1; }
 [ "$STATUS" -eq 0 ] && printf '\n<<< Completed: diagnostics compare %s\n' "$PAIRS"
 exit "$STATUS"

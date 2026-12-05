@@ -100,6 +100,15 @@ The free twin's window starts at its sampling leg's start.
 | `sphere-quarters-<field>.png/.pdf` | each sphere alone, the modelled quarter only, free (top) and plate (bottom) |
 | `cone-section.png/.pdf`, `cone_section.csv` | the circles a cone of half-angle θ (default 30°) cuts on the spheres: rings seen down the axis coloured by n, and n, U_r, T, Kn around each circle with Cai |
 
+Across the compared cases, `runCompare.sh` then writes
+`results/diagnostics/family/` (`python -m plumetools.plateugf diagnostics family
+[results/diagnostics]`, from the CSVs above only):
+
+| file | content |
+|---|---|
+| `sphere-family.png/.pdf` | n/n_Cai, U_r/U_r,Cai, T/T_Cai against θ on each sphere, one colour per Kn, plate solid, free dashed |
+| `sphere_family.csv` | per Kn and radius: `rms_ln_free` (Cai-mass-flux-weighted RMS of ln(n_free/n_Cai): collisions), `theta10` (smallest θ with n_plate/n_free > 1.1: reach of the plate), `backflow` (inward/outward mass flow, plate case), `ur_axis_ratio` (U_r plate/free on the axis) |
+
 **First hits** (history v2, solver `plate-diagnostics-v2`). Every parcel counts its
 plate impacts (`wallHits`, written with the cloud, kept through restarts and
 re-splits). An impact is a *first hit* when the parcel had not hit the plate
