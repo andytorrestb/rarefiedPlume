@@ -185,6 +185,23 @@ def read_blocks(case_dir: Path) -> tuple[BlockGeometry, pd.DataFrame]:
     return geometry, blocks.sort_values(["block", "tally", "i", "j"]).reset_index(drop=True)
 
 
+def read_label_field(path: Path) -> np.ndarray:
+    """An ASCII ``labelField`` (e.g. a lagrangian per-parcel field): ``N{v}`` or ``N ( ... )``."""
+    text = Path(path).read_text()
+    body = text[text.index("}", text.index("FoamFile")) + 1:]
+    body = re.sub(r"//.*", "", body).strip()
+    m = re.match(r"(\d+)\s*\{\s*(-?\d+)\s*\}", body)
+    if m:
+        return np.full(int(m[1]), int(m[2]), dtype=np.int64)
+    m = re.match(r"(\d+)\s*\((.*?)\)", body, re.S)
+    if not m:
+        raise ValueError(f"{path}: not an ASCII labelField")
+    values = np.array(m[2].split(), dtype=np.int64)
+    if values.size != int(m[1]):
+        raise ValueError(f"{path}: {values.size} values, header says {m[1]}")
+    return values
+
+
 def symmetry_multiplicity(case_dir: Path) -> int:
     """Copies of the modelled part in the full problem: 2 per symmetry plane."""
     cfg = yaml.safe_load((Path(case_dir) / "case.yaml").read_text()) or {}

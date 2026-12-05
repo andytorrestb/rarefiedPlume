@@ -95,3 +95,33 @@ def test_window_includes_the_step_a_rounded_end_directory_names():
     h = pd.DataFrame({"t": [0.0597449681006130, 0.05974938115883391, 0.059753796115077],
                       "dt": [1e-5, 1e-5, 1e-5], "Q": [1.0, 3.0, 100.0]})
     assert diagcheck.window_mean(h, "Q", 0.05974, 0.059749381) == 2.0
+
+
+def _label_field(path, values):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head = "FoamFile\n{\n    format ascii;\n    class labelField;\n    object wallHits;\n}\n"
+    if len(set(values)) == 1:
+        body = f"{len(values)}{{{values[0]}}}\n"
+    else:
+        body = f"{len(values)}\n(\n" + "\n".join(str(v) for v in values) + "\n)\n"
+    path.write_text(head + body)
+
+
+def test_read_label_field_both_forms(tmp_path):
+    from plumetools.plateugf import diagio
+    _label_field(tmp_path / "a", [0, 0, 0])
+    _label_field(tmp_path / "b", [0, 2, 1])
+    assert diagio.read_label_field(tmp_path / "a").tolist() == [0, 0, 0]
+    assert diagio.read_label_field(tmp_path / "b").tolist() == [0, 2, 1]
+
+
+def test_wallhits_field_check(tmp_path):
+    from plumetools.plateugf import diagcheck
+    for k, vals in enumerate(([0, 1, 3], [0, 0])):
+        _label_field(tmp_path / f"processor{k}" / "0.5" / "lagrangian" / "uniGas" / "wallHits", vals)
+    (tmp_path / "processor1" / "0.25").mkdir()
+    ok = diagcheck.wallhits_field_checks(tmp_path, plate=True)
+    assert [r[1] for r in ok] == [True, True]
+    assert not diagcheck.wallhits_field_checks(tmp_path, plate=False)[1][1]   # free twin: all 0
+    (tmp_path / "processor1" / "0.5" / "lagrangian" / "uniGas" / "wallHits").unlink()
+    assert not diagcheck.wallhits_field_checks(tmp_path, plate=True)[0][1]    # missing on a rank

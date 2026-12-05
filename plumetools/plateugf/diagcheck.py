@@ -30,7 +30,7 @@ from plumetools.plateugf import diagio
 IDENTITY_RTOL = 1.0e-6
 ROW_RTOL = 1.0e-9
 BLOCK_RTOL = 1.0e-9
-TESTS = ("history", "identity", "wall-identity-raw", "blocks", "restart")
+TESTS = ("history", "identity", "wall-identity-raw", "blocks", "restart", "wallhits-field")
 
 Result = tuple[str, bool, str]
 
@@ -112,11 +112,51 @@ def _field(case_dir: Path) -> tuple[dict, str]:
             "MHalfY": 0.5 * half["M_half_Nm"]}, loads.time
 
 
+def _times(directory: Path) -> list[str]:
+    out = []
+    for entry in Path(directory).iterdir():
+        try:
+            float(entry.name)
+        except ValueError:
+            continue
+        if entry.is_dir():
+            out.append(entry.name)
+    return sorted(out, key=float)
+
+
+def wallhits_field_checks(case_dir: Path, *, plate: bool) -> list[Result]:
+    """The per-parcel plate-hit counter is written by every rank at the latest time;
+    some parcel has hit the plate (plate case) or none has (free twin)."""
+    case_dir = Path(case_dir)
+    ranks = sorted(case_dir.glob("processor[0-9]*"), key=lambda p: int(p.name[9:]))
+    if not ranks:
+        ranks = [case_dir]
+    times = _times(ranks[0])
+    if not times:
+        return [("wallhits_present", False, f"no time directory in {ranks[0]}")]
+    time = times[-1]
+    files = [next(iter((r / time / "lagrangian").glob("*/wallHits")), None) for r in ranks]
+    missing = [r.name for r, f in zip(ranks, files) if f is None]
+    out = [("wallhits_present", not missing,
+            f"t = {time}: {len(ranks) - len(missing)}/{len(ranks)} rank(s) wrote wallHits"
+            + (f"; missing on {', '.join(missing[:5])}" if missing else ""))]
+    values = np.concatenate([diagio.read_label_field(f) for f in files if f is not None] or [np.zeros(0)])
+    top = int(values.max()) if values.size else 0
+    hit = int((values > 0).sum())
+    ok = (top >= 1) if plate else (top == 0 and values.size > 0)
+    out.append(("wallhits_values", bool(ok),
+                f"{hit} of {values.size} parcels have hit the wall, max {top} "
+                f"({'plate case: expect some' if plate else 'free twin: expect none'})"))
+    return out
+
+
 def check(case_dir: Path, test: str) -> list[Result]:
     case_dir = Path(case_dir)
     if test not in TESTS:
         raise ValueError(f"unknown test {test!r}; one of {TESTS}")
     h = diagio.read_history(case_dir)
+    if test == "wallhits-field":
+        return wallhits_field_checks(case_dir, plate=bool(h["mInc"].sum() > 0))
     if test == "history":
         return history_checks(h)
     if test == "wall-identity-raw":
