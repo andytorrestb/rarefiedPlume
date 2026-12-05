@@ -220,3 +220,16 @@ def test_cli_ray_thetas():
     for bad in ("0,40", "5,90"):
         with pytest.raises(SystemExit):
             parse(["diagnostics", "compare", "f", "p", "--ray-thetas", bad])
+
+
+def test_ray_axes_plain_ticks(tmp_path, monkeypatch):
+    from matplotlib.ticker import NullFormatter
+    from plumetools.plateugf import diagplots, spherefields as sf
+    from tests.unit.test_plateugf_spherefields import _exit
+    df = sf.ray_profiles(_toy_fields(), (5.0,), exit_state=_exit(), plate=(3.0, 3.25, 17.07, 5.94), n_points=20)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.ray_profiles(df, df, {"radii": [1.0], "plate": (3.0, 3.25, 17.07, 5.94)}, tmp_path / "r.png")
+    ax = figs[0].axes[-1]
+    assert isinstance(ax.xaxis.get_minor_formatter(), NullFormatter)
+    assert 1.0 in list(ax.get_xticks())

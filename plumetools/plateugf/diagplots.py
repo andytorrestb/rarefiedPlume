@@ -598,6 +598,19 @@ def sphere_family(cases: dict, out: Path) -> Path:
     return _save(fig, out)
 
 
+#: Distance ticks on the ray figures [m]: plain numbers, no minor labels (a ray
+#: cut at the plate spans less than a decade, where log minor labels collide).
+RAY_TICKS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
+
+
+def _ray_axis(ax) -> None:
+    from matplotlib.ticker import FixedLocator, FuncFormatter, NullFormatter
+    ax.set_xscale("log")
+    ax.xaxis.set_major_locator(FixedLocator(RAY_TICKS))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.xaxis.set_minor_formatter(NullFormatter())
+
+
 #: ray-profiles rows: key, label, log axis.
 RAY_ROWS = (("n", "n [m$^{-3}$]", True), ("U_r", "$U_r$ [m/s]", False),
             ("U_theta", r"$U_\theta$ [m/s]", False), ("U_perp", r"$U_\perp$ [m/s]", False),
@@ -628,7 +641,7 @@ def ray_profiles(free: pd.DataFrame, plate: pd.DataFrame, geom: dict, out: Path)
                     axes[r, c].axvline(end, color="k", lw=1.6 if plane == "y" else 0.8, ls=ls, alpha=0.7)
         for r, (key, label, log) in enumerate(RAY_ROWS):
             ax = axes[r, c]
-            ax.set_xscale("log")
+            _ray_axis(ax)
             if log:
                 ax.set_yscale("log")
             for R in geom.get("radii", []):
@@ -679,7 +692,7 @@ def ray_family(cases: dict, out: Path) -> Path | None:
         axes[0, j].set_title(rf"$\theta = {theta:g}^\circ$ (y-plane)", fontsize=9)
         axes[-1, j].set_xlabel("R [m]")
         for i, (_, label, log, ref) in enumerate(rows):
-            axes[i, j].set_xscale("log")
+            _ray_axis(axes[i, j])
             axes[i, j].axhline(ref, color=CAI, lw=0.7, ls=":")
             if log:
                 axes[i, j].set_yscale("log")
