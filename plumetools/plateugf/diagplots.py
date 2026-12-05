@@ -619,13 +619,14 @@ RAY_ROWS = (("n", "n [m$^{-3}$]", True), ("U_r", "$U_r$ [m/s]", False),
 
 def ray_profiles(free: pd.DataFrame, plate: pd.DataFrame, geom: dict, out: Path) -> Path:
     """Columns: the rays (θ from the nozzle axis); rows n, U_r, U_θ, U_⊥, α, T
-    against distance R from the exit centre (log). Free twin, plate case, Cai;
+    against distance R from the exit centre (log), one y scale per row so the
+    rays compare directly. Free twin, plate case, Cai;
     solid y-plane (z = 0), dashed z-plane (y = 0). Grey verticals: the spheres;
     black bar at the end: the ray meets the plate face."""
     from plumetools.plateugf.spherefields import ray_end
     thetas = sorted(plate["theta"].unique())
     fig, axes = plt.subplots(len(RAY_ROWS), len(thetas), figsize=(2.3 * len(thetas), 1.6 * len(RAY_ROWS)),
-                             sharex="col", squeeze=False, constrained_layout=True)
+                             sharex="col", sharey="row", squeeze=False, constrained_layout=True)
     for c, theta in enumerate(thetas):
         for plane, ls in (("y", "-"), ("z", "--")):
             for df, colour, cai in ((free, FREE, False), (plate, PLATE, False), (free, CAI, True)):
@@ -663,7 +664,8 @@ def ray_profiles(free: pd.DataFrame, plate: pd.DataFrame, geom: dict, out: Path)
 
 def ray_family(cases: dict, out: Path) -> Path | None:
     """The ray profiles of every Kn case on one figure: columns the rays, rows n,
-    U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, against R (log); y-plane; one
+    U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, against R (log), one y scale
+    per row; y-plane; one
     colour per Kn, plate solid, free dashed; dotted = Cai. None (nothing written)
     when no case has ray profiles."""
     have = {n: c for n, c in cases.items() if c.get("rays") is not None}
@@ -675,7 +677,7 @@ def ray_family(cases: dict, out: Path) -> Path | None:
     span = (kns.max() - kns.min()) or 1.0
     colours = {n: plt.cm.viridis(0.85 * (math.log10(c["kn"]) - kns.min()) / span) for n, c in have.items()}
     fig, axes = plt.subplots(len(rows), len(thetas), figsize=(2.3 * len(thetas), 1.75 * len(rows)),
-                             sharex="col", squeeze=False, constrained_layout=True)
+                             sharex="col", sharey="row", squeeze=False, constrained_layout=True)
     for name, c in have.items():
         rays = c["rays"]
         for j, theta in enumerate(thetas):

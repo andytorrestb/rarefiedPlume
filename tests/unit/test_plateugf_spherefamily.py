@@ -188,7 +188,8 @@ def _write_rays(d, factor=1.0):
         for theta in (5.0, 40.0):
             for plane in ("y", "z"):
                 rows.append(pd.DataFrame({"theta": theta, "plane": plane, "R": r,
-                                          "n": factor * 1e15 / r ** 2, "U_r": 800.0, "U_theta": 1.0,
+                                          "n": factor * 1e15 / r ** 2 * (1 + theta * r / 10),
+                                          "U_r": 800.0, "U_theta": 1.0,
                                           "U_perp": 800.0 * np.sin(np.radians(theta)), "alpha": 0.5,
                                           "T": 80.0, "Ma": 3.0, "Kn": 1.0,
                                           "n_cai": 1e15 / r ** 2, "U_r_cai": 800.0, "U_theta_cai": 0.0,
@@ -222,3 +223,15 @@ def test_ray_family_none(tmp_path):
     sfam.write(tmp_path)
     assert (tmp_path / "family" / "sphere-family.png").exists()
     assert not (tmp_path / "family" / "ray-family.png").exists()
+
+
+def test_ray_family_rows_share_y(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_rays(_write_case(tmp_path, "Kn100"))
+    _write_rays(_write_case(tmp_path, "Kn0p01"), factor=0.7)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.ray_family(sfam.load(tmp_path), tmp_path / "r.png")
+    axes = np.array(figs[0].axes).reshape(-1, 2)
+    for row in axes:
+        assert row[0].get_ylim() == row[1].get_ylim()

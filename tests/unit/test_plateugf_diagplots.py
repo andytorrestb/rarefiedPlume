@@ -1,6 +1,7 @@
 """Task 11: the three figures, the one-command comparison and its CLI."""
 from __future__ import annotations
 
+import numpy as np
 import json
 import subprocess
 import sys
@@ -233,3 +234,16 @@ def test_ray_axes_plain_ticks(tmp_path, monkeypatch):
     ax = figs[0].axes[-1]
     assert isinstance(ax.xaxis.get_minor_formatter(), NullFormatter)
     assert 1.0 in list(ax.get_xticks())
+
+
+def test_ray_rows_share_y(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots, spherefields as sf
+    from tests.unit.test_plateugf_spherefields import _exit
+    df = sf.ray_profiles(_toy_fields(), (5.0, 40.0, 80.0), exit_state=_exit(),
+                         plate=(3.0, 3.25, 17.07, 5.94), n_points=20)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.ray_profiles(df, df, {"radii": [1.0], "plate": (3.0, 3.25, 17.07, 5.94)}, tmp_path / "r.png")
+    axes = np.array(figs[0].axes).reshape(len(diagplots.RAY_ROWS), 3)
+    for row in axes:
+        assert all(ax.get_ylim() == row[0].get_ylim() for ax in row)
