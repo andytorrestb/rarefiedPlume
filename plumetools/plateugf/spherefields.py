@@ -29,7 +29,13 @@ K_B = 1.380649e-23
 
 #: Fields drawn, in this order: key, label, log axis.
 FIELDS = (("n", "n [m$^{-3}$]", True), ("U_r", "$U_r$ [m/s]", False),
+          ("U_theta", r"$U_\theta$ [m/s]", False), ("U_perp", r"$U_\perp$ [m/s]", False),
+          ("alpha", r"$\alpha$ [deg]", False),
           ("T", "$T_{tr}$ [K]", False), ("Ma", "Ma", False), ("Kn", "Kn$_{GLL}$", True))
+
+#: Sampled keys written per point (sim) and with Cai (all but Kn).
+SIM_KEYS = tuple(k for k, _, _ in FIELDS)
+CAI_KEYS = tuple(k for k in SIM_KEYS if k != "Kn")
 
 
 #: Below this translational temperature a cell held too few parcels for a
@@ -66,6 +72,25 @@ def radial(points: np.ndarray, velocity: np.ndarray) -> np.ndarray:
     return np.einsum("...i,...i->...", velocity, points) / np.linalg.norm(points, axis=-1)
 
 
+def decompose(points: np.ndarray, velocity: np.ndarray) -> dict:
+    """The velocity at points on a sphere about the origin, split into U_r (outward),
+    U_theta (along the sphere, positive away from the x axis), U_perp (perpendicular
+    to the x axis, sqrt(U_y^2 + U_z^2)) and the flow angle alpha = atan2(U_theta, U_r)
+    in degrees: 0 for straight flight from the nozzle. On the axis U_theta and alpha
+    are undefined (NaN)."""
+    p = np.asarray(points, float)
+    u = np.asarray(velocity, float)
+    r = np.linalg.norm(p, axis=-1)
+    rho = np.hypot(p[..., 1], p[..., 2])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        e_theta = np.stack([-rho / r, p[..., 0] * p[..., 1] / (r * rho),
+                            p[..., 0] * p[..., 2] / (r * rho)], axis=-1)
+        u_r = np.einsum("...i,...i->...", u, p) / r
+        u_theta = np.where(rho > 0, np.einsum("...i,...i->...", u, e_theta), np.nan)
+        alpha = np.degrees(np.arctan2(u_theta, u_r))
+    return {"U_r": u_r, "U_theta": u_theta, "U_perp": np.hypot(u[..., 1], u[..., 2]), "alpha": alpha}
+
+
 def sample(centres: np.ndarray, volumes: np.ndarray, fields: dict, points: np.ndarray) -> dict:
     """Each field's value in the cell whose centre is nearest each point (NaN when
     that centre is farther than sqrt(3) cbrt(V), a half-diagonal bound that also
@@ -85,7 +110,7 @@ def sample(centres: np.ndarray, volumes: np.ndarray, fields: dict, points: np.nd
 
 
 def cai_at(points: np.ndarray, exit_state) -> dict:
-    """Cai's number density, radial velocity, temperature and Mach number at ``points``."""
+    """Cai's number density, velocity (as :func:`decompose`), temperature and Mach number at ``points``."""
     from plumetools.cai2012 import analytical
     points = np.asarray(points, float)
     sp = exit_state.species
@@ -100,7 +125,7 @@ def cai_at(points: np.ndarray, exit_state) -> dict:
     gamma = (5.0 + zeta) / (3.0 + zeta)
     sound = np.sqrt(gamma * K_B * np.maximum(temperature, 0.0) / sp.mass_kg)
     return {"n": np.asarray(m["n_over_n0"]) * exit_state.number_density_per_m3,
-            "U_r": radial(points, u),
+            **decompose(points, u),
             "T": temperature,
             "Ma": np.linalg.norm(u, axis=-1) / np.where(sound > 0, sound, np.nan)}
 
@@ -141,7 +166,7 @@ def read_fields(case_dir: Path, time: str | None = None) -> dict:
 
 def _at(data: dict, points: np.ndarray) -> dict:
     got = sample(data["C"], data["V"], data["fields"], points)
-    got["U_r"] = radial(points, got.pop("U"))
+    got.update(decompose(points, got.pop("U")))
     cold = ~(got["T"] >= T_MIN_K)
     got["T"] = np.where(cold, np.nan, got["T"])
     got["Ma"] = np.where(cold, np.nan, got["Ma"])
@@ -171,8 +196,8 @@ def sphere_profiles(case_dir: Path, radii, theta_deg: np.ndarray, *, exit_state=
             points = arc_points(float(radius), theta_deg, plane)
             sim, cai = _at(data, points), cai_at(points, exit_state)
             frame = pd.DataFrame({"radius": float(radius), "plane": plane, "theta": theta_deg,
-                                  **{k: sim[k] for k in ("n", "U_r", "T", "Ma", "Kn")},
-                                  **{f"{k}_cai": cai[k] for k in ("n", "U_r", "T", "Ma")}})
+                                  **{k: sim[k] for k in SIM_KEYS},
+                                  **{f"{k}_cai": cai[k] for k in CAI_KEYS}})
             rows.append(frame)
     return pd.concat(rows, ignore_index=True)
 
@@ -196,8 +221,8 @@ def cone_section(data: dict, radii, theta_deg: float, phi_deg: np.ndarray, *,
         points = map_points(float(radius), np.array([float(theta_deg)]), phi_deg)[0]
         sim, cai = _at(data, points), cai_at(points, exit_state)
         rows.append(pd.DataFrame({"radius": float(radius), "phi": phi_deg,
-                                  **{k: sim[k] for k in ("n", "U_r", "T", "Ma", "Kn")},
-                                  **{f"{k}_cai": cai[k] for k in ("n", "U_r", "T", "Ma")}}))
+                                  **{k: sim[k] for k in SIM_KEYS},
+                                  **{f"{k}_cai": cai[k] for k in CAI_KEYS}}))
     return pd.concat(rows, ignore_index=True)
 
 

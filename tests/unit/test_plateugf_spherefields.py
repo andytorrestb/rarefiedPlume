@@ -88,3 +88,46 @@ def test_cone_section_points_on_circle():
     for R in (1.0, 2.0, 4.0):
         d = df[df["radius"] == R]
         assert np.isclose(d["n_cai"].iloc[0], d["n_cai"].iloc[-1], rtol=1e-12)
+
+
+def test_decompose_radial_flow():
+    from plumetools.plateugf import spherefields as sf
+    p = sf.arc_points(2.0, np.array([30.0]), "z")
+    got = sf.decompose(p, 500.0 * p / 2.0)
+    assert np.isclose(got["U_r"][0], 500.0)
+    assert np.isclose(got["U_theta"][0], 0.0, atol=1e-9)
+    assert np.isclose(got["alpha"][0], 0.0, atol=1e-9)
+    assert np.isclose(got["U_perp"][0], 500.0 * 0.5)
+
+
+def test_decompose_tangential_flow():
+    from plumetools.plateugf import spherefields as sf
+    t = np.radians(30.0)
+    p = sf.arc_points(1.0, np.array([30.0]), "y")
+    e_theta = np.array([[-np.sin(t), np.cos(t), 0.0]])
+    got = sf.decompose(p, 100.0 * e_theta)
+    assert np.isclose(got["U_theta"][0], 100.0)
+    assert np.isclose(got["alpha"][0], 90.0)
+    assert np.isclose(got["U_r"][0], 0.0, atol=1e-9)
+
+
+def test_decompose_on_axis_nan():
+    from plumetools.plateugf import spherefields as sf
+    got = sf.decompose(np.array([[1.0, 0.0, 0.0]]), np.array([[500.0, 10.0, 0.0]]))
+    assert np.isnan(got["U_theta"][0]) and np.isnan(got["alpha"][0])
+    assert np.isclose(got["U_perp"][0], 10.0) and np.isclose(got["U_r"][0], 500.0)
+
+
+def test_cai_flow_nearly_radial():
+    from plumetools.plateugf import spherefields as sf
+    got = sf.cai_at(sf.arc_points(4.0, np.arange(1.0, 61.0, 5.0), "y"), _exit())
+    assert np.all(np.abs(got["alpha"]) < 5.0)
+    assert {"U_theta", "U_perp"} <= set(got)
+
+
+def test_profiles_carry_new_fields():
+    from plumetools.plateugf import spherefields as sf
+    from tests.unit.test_plateugf_diagplots import _toy_fields
+    df = sf.sphere_profiles(None, [1.0], sf.theta_centres(18), exit_state=_exit(), data=_toy_fields())
+    assert {"U_theta", "U_perp", "alpha", "U_theta_cai", "U_perp_cai", "alpha_cai"} <= set(df)
+    assert [k for k, _, _ in sf.FIELDS] == ["n", "U_r", "U_theta", "U_perp", "alpha", "T", "Ma", "Kn"]

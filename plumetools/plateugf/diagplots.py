@@ -288,6 +288,10 @@ def sphere_profiles(free: pd.DataFrame, plate: pd.DataFrame, out: Path) -> Path:
     return _save(fig, out)
 
 
+#: sphere4-maps shows plate − free (not plate/free) for these, on ± this scale.
+DIFF_SCALE = {"U_r": 300.0, "U_theta": 300.0, "U_perp": 300.0, "alpha": 45.0}
+
+
 def sphere4_maps(free: dict, plate: dict, out: Path) -> Path:
     """Rows: the fields; columns: free twin, plate case, plate/free; over azimuth φ
     (0 = y-plane, 90 = z-plane) and polar angle θ on one sphere."""
@@ -308,12 +312,14 @@ def sphere4_maps(free: dict, plate: dict, out: Path) -> Path:
             im = axes[r, c].pcolormesh(phi, theta, np.ma.masked_invalid(values), norm=norm,
                                        cmap="viridis", shading="nearest", rasterized=True)
         fig.colorbar(im, ax=axes[r, :2], label=label, shrink=0.9)
+        diff = key in DIFF_SCALE
         with np.errstate(divide="ignore", invalid="ignore"):
-            ratio = np.where((a > 0) & np.isfinite(b), b / a, np.nan) if key != "U_r" else b - a
-        rnorm = LogNorm(0.1, 10.0) if key != "U_r" else Normalize(-300.0, 300.0)
+            ratio = b - a if diff else np.where((a > 0) & np.isfinite(b), b / a, np.nan)
+        rnorm = Normalize(-DIFF_SCALE[key], DIFF_SCALE[key]) if diff else LogNorm(0.1, 10.0)
         im = axes[r, 2].pcolormesh(phi, theta, np.ma.masked_invalid(ratio), norm=rnorm, cmap="RdBu_r",
                                    shading="nearest", rasterized=True)
-        fig.colorbar(im, ax=axes[r, 2], label="plate/free" if key != "U_r" else "plate − free [m/s]",
+        fig.colorbar(im, ax=axes[r, 2], label=("plate − free " + ("[deg]" if key == "alpha" else "[m/s]"))
+                     if diff else "plate/free",
                      shrink=0.9)
     for c, title in enumerate((SOURCE_LABEL["free"], SOURCE_LABEL["plate"], "plate vs free")):
         axes[0, c].set_title(title, fontsize=9)
