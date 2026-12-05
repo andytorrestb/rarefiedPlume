@@ -56,7 +56,11 @@ def load(results_dir: Path) -> dict[str, dict]:
             continue
         p = pd.read_csv(prof)
         mean = p.groupby(["case", "radius", "theta"], as_index=False).mean(numeric_only=True)
-        cases[d.name] = {"kn": kn_value(d.name), "profiles": mean, "angular": pd.read_csv(ang)}
+        rays = d / "ray_profiles.csv"
+        if not rays.is_file():
+            print(f"    {d.name}: no ray_profiles.csv (compared before the ray profiles): not in ray-family")
+        cases[d.name] = {"kn": kn_value(d.name), "profiles": mean, "angular": pd.read_csv(ang),
+                         "rays": pd.read_csv(rays) if rays.is_file() else None}
     return dict(sorted(cases.items(), key=lambda kv: kv[1]["kn"]))
 
 
@@ -134,4 +138,5 @@ def write(results_dir: Path, out_dir: Path | None = None) -> Path:
     csv = out_dir / "sphere_family.csv"
     table.to_csv(csv, index=False)
     diagplots.sphere_family(cases, out_dir / "sphere-family.png")
+    diagplots.ray_family(cases, out_dir / "ray-family.png")
     return csv

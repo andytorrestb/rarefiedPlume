@@ -23,6 +23,7 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
     sphere-quarters-<field>  each sphere alone, the modelled quarter only
     ray-profiles          n, U_r, U_theta, U_perp, alpha, T along rays from the
                           nozzle at fixed theta, free twin, plate case and Cai
+    ray-family            the ray profiles of every Kn case over Cai's (y-plane)
     sphere-family         n, U_r, T over Cai's against theta on each sphere, every
                           Kn case (plate solid, free dashed)
 
@@ -643,5 +644,51 @@ def ray_profiles(free: pd.DataFrame, plate: pd.DataFrame, geom: dict, out: Path)
                Line2D([], [], color="0.4", ls="--", label="z-plane (y = 0)"),
                Line2D([], [], color="0.75", label="spheres"),
                Line2D([], [], color="k", lw=1.6, label="plate face")]
+    fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
+    return _save(fig, out)
+
+
+def ray_family(cases: dict, out: Path) -> Path | None:
+    """The ray profiles of every Kn case on one figure: columns the rays, rows n,
+    U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, against R (log); y-plane; one
+    colour per Kn, plate solid, free dashed; dotted = Cai. None (nothing written)
+    when no case has ray profiles."""
+    have = {n: c for n, c in cases.items() if c.get("rays") is not None}
+    if not have:
+        return None
+    rows = [r for r in FAMILY_ROWS if r[0] != "flux"]
+    thetas = sorted({float(t) for c in have.values() for t in c["rays"]["theta"].unique()})
+    kns = np.log10([c["kn"] for c in have.values()])
+    span = (kns.max() - kns.min()) or 1.0
+    colours = {n: plt.cm.viridis(0.85 * (math.log10(c["kn"]) - kns.min()) / span) for n, c in have.items()}
+    fig, axes = plt.subplots(len(rows), len(thetas), figsize=(2.3 * len(thetas), 1.75 * len(rows)),
+                             sharex="col", squeeze=False, constrained_layout=True)
+    for name, c in have.items():
+        rays = c["rays"]
+        for j, theta in enumerate(thetas):
+            for kind, ls in (("plate", "-"), ("free", "--")):
+                d = rays[(rays["case"] == kind) & (rays["theta"] == theta) & (rays["plane"] == "y")]
+                for i, (key, _, _, _) in enumerate(rows):
+                    if key not in d or f"{key}_cai" not in d:
+                        continue
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        y = (d[key] - d[f"{key}_cai"]) if key == "alpha" else d[key] / d[f"{key}_cai"]
+                    axes[i, j].plot(d["R"], np.where(np.isfinite(y), y, np.nan), color=colours[name],
+                                    ls=ls, lw=1.1)
+    for j, theta in enumerate(thetas):
+        axes[0, j].set_title(rf"$\theta = {theta:g}^\circ$ (y-plane)", fontsize=9)
+        axes[-1, j].set_xlabel("R [m]")
+        for i, (_, label, log, ref) in enumerate(rows):
+            axes[i, j].set_xscale("log")
+            axes[i, j].axhline(ref, color=CAI, lw=0.7, ls=":")
+            if log:
+                axes[i, j].set_yscale("log")
+            if j == 0:
+                axes[i, j].set_ylabel(label, fontsize=8)
+    handles = ([Line2D([], [], color=colours[n], label=n.replace("Kn", "Kn = ").replace("p", "."))
+                for n in have]
+               + [Line2D([], [], color="0.3", ls="-", label="plate"),
+                  Line2D([], [], color="0.3", ls="--", label="free twin"),
+                  Line2D([], [], color=CAI, ls=":", label="Cai")])
     fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
     return _save(fig, out)

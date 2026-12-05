@@ -179,3 +179,46 @@ def test_uperp_ratio_masked_near_axis():
                       "U_perp_cai": [1.0, 40.0, 100.0]})
     x, y = diagplots._family_row("U_perp", d, pd.DataFrame(), 1.0, "free")
     assert np.isnan(y[0]) and np.isnan(y[1]) and y[2] == pytest.approx(1.1)
+
+
+def _write_rays(d, factor=1.0):
+    rows = []
+    r = np.geomspace(0.25, 5.0, 30)
+    for case in ("free", "plate"):
+        for theta in (5.0, 40.0):
+            for plane in ("y", "z"):
+                rows.append(pd.DataFrame({"theta": theta, "plane": plane, "R": r,
+                                          "n": factor * 1e15 / r ** 2, "U_r": 800.0, "U_theta": 1.0,
+                                          "U_perp": 800.0 * np.sin(np.radians(theta)), "alpha": 0.5,
+                                          "T": 80.0, "Ma": 3.0, "Kn": 1.0,
+                                          "n_cai": 1e15 / r ** 2, "U_r_cai": 800.0, "U_theta_cai": 0.0,
+                                          "U_perp_cai": 800.0 * np.sin(np.radians(theta)),
+                                          "alpha_cai": 0.0, "T_cai": 80.0, "Ma_cai": 3.0, "case": case}))
+    pd.concat(rows).to_csv(d / "ray_profiles.csv", index=False)
+
+
+def test_ray_family_written(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_rays(_write_case(tmp_path, "Kn100"))
+    _write_rays(_write_case(tmp_path, "Kn0p01"), factor=0.7)
+    sfam.write(tmp_path)
+    assert (tmp_path / "family" / "ray-family.png").stat().st_size > 0
+    assert (tmp_path / "family" / "ray-family.pdf").stat().st_size > 0
+
+
+def test_ray_family_skips_old(tmp_path, capsys):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_rays(_write_case(tmp_path, "Kn100"))
+    _write_case(tmp_path, "Kn0p01")
+    sfam.write(tmp_path)
+    assert (tmp_path / "family" / "ray-family.png").stat().st_size > 0
+    assert "ray_profiles.csv" in capsys.readouterr().out
+
+
+def test_ray_family_none(tmp_path):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    assert diagplots.ray_family(sfam.load(tmp_path), tmp_path / "r.png") is None
+    sfam.write(tmp_path)
+    assert (tmp_path / "family" / "sphere-family.png").exists()
+    assert not (tmp_path / "family" / "ray-family.png").exists()
