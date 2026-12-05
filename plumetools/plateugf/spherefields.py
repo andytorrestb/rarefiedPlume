@@ -226,6 +226,52 @@ def cone_section(data: dict, radii, theta_deg: float, phi_deg: np.ndarray, *,
     return pd.concat(rows, ignore_index=True)
 
 
+#: Default rays [deg from the nozzle axis].
+RAY_THETAS = (5.0, 10.0, 20.0, 40.0, 60.0, 80.0)
+#: Rays start here [m]: 2.5 nozzle radii, clear of the exit plane.
+RAY_R0 = 0.25
+
+
+def ray_direction(theta_deg: float, plane: str) -> np.ndarray:
+    """Unit vector of a ray at ``theta_deg`` from the x axis in symmetry plane ``plane``."""
+    return arc_points(1.0, np.array([float(theta_deg)]), plane)[0]
+
+
+def ray_end(theta_deg: float, plane: str, plate: tuple | None, r_max: float) -> float:
+    """Where the ray stops: the plate's upstream face if the ray meets it there
+    (lateral position within the plate half-size of that plane), else ``r_max``.
+    ``plate`` = (x_face, x_back, half_y, half_z)."""
+    if not plate:
+        return float(r_max)
+    x_face, _, half_y, half_z = plate
+    t = np.radians(float(theta_deg))
+    if np.cos(t) <= 0:
+        return float(r_max)
+    lateral = x_face * np.tan(t)
+    half = half_y if plane == "y" else half_z
+    return float(min(x_face / np.cos(t), r_max)) if lateral <= half else float(r_max)
+
+
+def ray_profiles(data: dict, thetas, *, exit_state, plate: tuple | None, r_max: float = 25.0,
+                 n_points: int = 200) -> pd.DataFrame:
+    """Fields along rays from the nozzle exit centre at each θ in both symmetry
+    planes, log-spaced in R from :data:`RAY_R0` to :func:`ray_end`, with Cai at the
+    same points. The off-mesh tail (past the domain) is dropped; NaN inside the
+    mesh (cold cells) stays."""
+    rows = []
+    for theta in thetas:
+        for plane in ("y", "z"):
+            r = np.geomspace(RAY_R0, ray_end(theta, plane, plate, r_max), n_points)
+            points = r[:, None] * ray_direction(theta, plane)[None, :]
+            sim, cai = _at(data, points), cai_at(points, exit_state)
+            frame = pd.DataFrame({"theta": float(theta), "plane": plane, "R": r,
+                                  **{k: sim[k] for k in SIM_KEYS},
+                                  **{f"{k}_cai": cai[k] for k in CAI_KEYS}})
+            on = np.flatnonzero(np.isfinite(frame["n"].to_numpy()))
+            rows.append(frame.iloc[: on[-1] + 1] if on.size else frame.iloc[:0])
+    return pd.concat(rows, ignore_index=True)
+
+
 def _at_theta(df: pd.DataFrame, theta: float, column: str) -> float:
     if not np.isfinite(theta) or df.empty:
         return float("nan")
@@ -234,7 +280,8 @@ def _at_theta(df: pd.DataFrame, theta: float, column: str) -> float:
 
 def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
             angular_free: dict | None = None, map_radius: float | None = None,
-            phi_deg: np.ndarray | None = None, cone_theta: float = 30.0) -> dict:
+            phi_deg: np.ndarray | None = None, cone_theta: float = 30.0,
+            plate: tuple | None = None, ray_thetas=RAY_THETAS) -> dict:
     """Everything the sphere figures and ``summary.json["sphere_fields"]`` need, for
     the free twin and the plate case (same points, Cai from the free twin's exit)."""
     free_data, plate_data = read_fields(free_dir), read_fields(plate_dir)
@@ -247,6 +294,9 @@ def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
             for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
     maps_all = {name: {float(R): sphere_map(d, float(R), theta_deg, phi_deg, data=data) for R in radii}
                 for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
+    # both cases on the plate case's rays: the free twin is cut where the plate is
+    rays = {name: ray_profiles(data, ray_thetas, exit_state=exit_state, plate=plate)
+            for name, data in (("free", free_data), ("plate", plate_data))}
     cone = {"theta": float(cone_theta),
             **{name: cone_section(data, radii, cone_theta, phi_deg, exit_state=exit_state)
                for name, data in (("free", free_data), ("plate", plate_data))}}
@@ -269,7 +319,7 @@ def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
                     if len(f) else float("nan")}
             summary[name][key] = per
     return {"profiles": profiles, "maps": maps, "map_radius": map_radius, "cone": cone,
-            "maps_all": maps_all,
+            "maps_all": maps_all, "rays": rays,
             "data": {"free": free_data, "plate": plate_data},
             "n0": float(exit_state.number_density_per_m3),
             "nozzle_radius": 0.5 * float(exit_state.diameter_m), "summary": summary}

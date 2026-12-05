@@ -131,3 +131,42 @@ def test_profiles_carry_new_fields():
     df = sf.sphere_profiles(None, [1.0], sf.theta_centres(18), exit_state=_exit(), data=_toy_fields())
     assert {"U_theta", "U_perp", "alpha", "U_theta_cai", "U_perp_cai", "alpha_cai"} <= set(df)
     assert [k for k, _, _ in sf.FIELDS] == ["n", "U_r", "U_theta", "U_perp", "alpha", "T", "Ma", "Kn"]
+
+
+PLATE = (5.0, 5.25, 17.07, 5.94)
+
+
+def test_ray_end_hits_plate():
+    from plumetools.plateugf import spherefields as sf
+    assert sf.ray_end(40.0, "y", PLATE, 25.0) == pytest.approx(5.0 / np.cos(np.radians(40.0)))
+
+
+def test_ray_end_misses_plate():
+    from plumetools.plateugf import spherefields as sf
+    assert sf.ray_end(60.0, "z", PLATE, 25.0) == 25.0          # 5 tan 60 = 8.7 > 5.94
+
+
+def test_ray_end_no_plate():
+    from plumetools.plateugf import spherefields as sf
+    assert sf.ray_end(10.0, "y", None, 25.0) == 25.0
+
+
+def test_ray_profiles_columns_and_cut():
+    from plumetools.plateugf import spherefields as sf
+    from tests.unit.test_plateugf_diagplots import _toy_fields
+    df = sf.ray_profiles(_toy_fields(), (5.0, 40.0), exit_state=_exit(), plate=(3.0, 3.25, 17.07, 5.94),
+                         r_max=25.0, n_points=50)
+    assert {"theta", "plane", "R", "U_theta", "alpha", "n_cai", "alpha_cai"} <= set(df)
+    for (theta, plane), d in df.groupby(["theta", "plane"]):
+        assert np.all(np.diff(d["R"]) > 0)
+        assert d["R"].max() <= sf.ray_end(theta, plane, (3.0, 3.25, 17.07, 5.94), 25.0) + 1e-9
+        assert np.isfinite(d["n"].iloc[-1])                    # off-mesh tail dropped
+        assert d["R"].min() == pytest.approx(0.25)
+
+
+def test_ray_radial_flow_alpha_zero():
+    from plumetools.plateugf import spherefields as sf
+    from tests.unit.test_plateugf_diagplots import _toy_fields
+    df = sf.ray_profiles(_toy_fields(), (20.0,), exit_state=_exit(), plate=None, r_max=25.0, n_points=60)
+    far = df[df["R"] >= 3.0]
+    assert len(far) and np.nanmax(np.abs(far["alpha"])) < 10.0
