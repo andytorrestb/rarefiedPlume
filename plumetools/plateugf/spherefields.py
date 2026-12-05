@@ -144,13 +144,18 @@ def theta_centres(n_theta: int = 90, theta_max_deg: float = 90.0) -> np.ndarray:
     return (np.arange(n_theta) + 0.5) * theta_max_deg / n_theta
 
 
+def exit_state_of(case_dir: Path):
+    """The exit state Cai's solution starts from (case.yaml)."""
+    from plumetools.nozzleplume import exitstate
+    from plumetools.nozzleplume.config import load_case_config
+    return exitstate.from_config(load_case_config(Path(case_dir)))
+
+
 def sphere_profiles(case_dir: Path, radii, theta_deg: np.ndarray, *, exit_state=None,
                     data: dict | None = None) -> pd.DataFrame:
     """Fields along the arcs of every radius in both symmetry planes, with Cai."""
-    from plumetools.nozzleplume import exitstate
-    from plumetools.nozzleplume.config import load_case_config
     data = data or read_fields(case_dir)
-    exit_state = exit_state or exitstate.from_config(load_case_config(Path(case_dir)))
+    exit_state = exit_state or exit_state_of(case_dir)
     rows = []
     for radius in radii:
         for plane in ("y", "z"):
@@ -169,3 +174,46 @@ def sphere_map(case_dir: Path, radius: float, theta_deg: np.ndarray, phi_deg: np
     data = data or read_fields(case_dir)
     got = _at(data, map_points(float(radius), theta_deg, phi_deg))
     return {"theta": np.asarray(theta_deg, float), "phi": np.asarray(phi_deg, float), **got}
+
+
+def _at_theta(df: pd.DataFrame, theta: float, column: str) -> float:
+    if not np.isfinite(theta) or df.empty:
+        return float("nan")
+    return float(np.interp(theta, df["theta"], df[column], left=np.nan, right=np.nan))
+
+
+def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
+            angular_free: dict | None = None, map_radius: float | None = None,
+            phi_deg: np.ndarray | None = None) -> dict:
+    """Everything the sphere figures and ``summary.json["sphere_fields"]`` need, for
+    the free twin and the plate case (same points, Cai from the free twin's exit)."""
+    free_data, plate_data = read_fields(free_dir), read_fields(plate_dir)
+    exit_state = exit_state_of(free_dir)
+    profiles = {name: sphere_profiles(d, radii, theta_deg, exit_state=exit_state, data=data)
+                for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
+    map_radius = float(max(radii)) if map_radius is None else float(map_radius)
+    phi_deg = np.arange(0.0, 90.0 + 1e-9, 2.0) if phi_deg is None else phi_deg
+    maps = {name: sphere_map(d, map_radius, theta_deg, phi_deg, data=data)
+            for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
+    summary = {}
+    for name, df in profiles.items():
+        summary[name] = {}
+        for radius in radii:
+            key = f"{float(radius):g}"
+            ang = (angular_free or {}).get(key) or {}
+            per = {}
+            for plane in ("y", "z"):
+                d = df[(df["radius"] == float(radius)) & (df["plane"] == plane)]
+                f = profiles["free"][(profiles["free"]["radius"] == float(radius))
+                                     & (profiles["free"]["plane"] == plane)]
+                t50, t90 = ang.get("theta50", np.nan), ang.get("theta90", np.nan)
+                per[plane] = {
+                    "axis": {k: float(d[k].iloc[0]) if len(d) else float("nan") for k in ("n", "T", "U_r")},
+                    "theta50": {k: _at_theta(d, t50, k) for k in ("n", "T", "U_r")},
+                    "n_over_free_theta90": _at_theta(d, t90, "n") / _at_theta(f, t90, "n")
+                    if len(f) else float("nan")}
+            summary[name][key] = per
+    return {"profiles": profiles, "maps": maps, "map_radius": map_radius,
+            "data": {"free": free_data, "plate": plate_data},
+            "n0": float(exit_state.number_density_per_m3),
+            "nozzle_radius": 0.5 * float(exit_state.diameter_m), "summary": summary}

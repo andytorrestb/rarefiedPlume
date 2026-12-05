@@ -541,7 +541,7 @@ def _start(case_dir: Path, flags: list) -> float:
 
 
 def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = True,
-            cai: bool = True) -> Path:
+            cai: bool = True, fields: bool = True) -> Path:
     """The matched comparison of one Kn_e: ``summary.json`` + CSVs (+ figures)."""
     from plumetools.plateugf import diagcheck
     free_dir, plate_dir, out_dir = Path(free_dir), Path(plate_dir), Path(out_dir)
@@ -580,6 +580,21 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
         span_df, span = spanwise_bands(plate_dir, t0=t0_plate)
         sh = {"shear_abs_field": None, "error": f"{type(exc).__name__}: {exc}"}
 
+    spheres = None
+    if fields:
+        from plumetools.plateugf import spherefields
+        geom_f, _ = diagio.read_blocks(free_dir)
+        try:
+            spheres = spherefields.collect(
+                free_dir, plate_dir, geom_f.sphere_radii,
+                spherefields.theta_centres(geom_f.n_theta, geom_f.theta_max_deg),
+                angular_free={f"{R:g}": sc for R, sc in ang_free_s.items()})
+        except (spherefields.FieldsMissing, FileNotFoundError, KeyError, ValueError) as exc:
+            flags.append("no_sphere_fields")
+            spheres = None
+            print(f"    sphere fields skipped: {type(exc).__name__}: {exc}")
+    else:
+        flags.append("no_sphere_fields")
     flags += sorted({f"{k}:{f}" for k, v in history.items() for f in v["flags"]})
     h = diagio.read_history(plate_dir)
     hf = diagio.read_history(free_dir)
@@ -615,6 +630,7 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
         "angular": {"free": {f"{R:g}": s for R, s in ang_free_s.items()},
                     "plate": {f"{R:g}": s for R, s in ang_plate_s.items()}},
         "capture": cap, "heat_budget": heat, "first_hits": first, "spanwise": span, "shear": sh,
+        "sphere_fields": spheres["summary"] if spheres else None,
         "acceptance": {"A0": a0, "A1": a1, "A4": a4, "A5": a5},
         "guard_violations": guard, "flags": flags,
     }
@@ -625,6 +641,9 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
     pd.DataFrame([cap]).to_csv(out_dir / "capture.csv", index=False)
     pd.DataFrame([{k: v for k, v in heat.items() if k != "whole"}]).to_csv(out_dir / "heat_budget.csv", index=False)
     span_df.to_csv(out_dir / "spanwise.csv", index=False)
+    if spheres:
+        pd.concat([df.assign(case=name) for name, df in spheres["profiles"].items()]).to_csv(
+            out_dir / "sphere_profiles.csv", index=False)
     geom, _ = diagio.read_blocks(plate_dir)
     mult = diagio.symmetry_multiplicity(plate_dir)
     binned = []
@@ -636,8 +655,26 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
 
     if figures:
         from plumetools.plateugf import diagplots
+        try:
+            d_e = 2.0 * _exit(free_dir)["radius_m"]
+        except Exception:                           # unit fixtures carry no exit state
+            d_e = None
         diagplots.angular_vs_radius(pd.concat([ang_free.assign(case="free"), ang_plate.assign(case="plate")]),
-                                    summary["angular"], out_dir / "angular-vs-radius.png")
+                                    summary["angular"], out_dir / "angular-vs-radius.png", d_e=d_e)
+        if spheres:
+            raw = _raw(plate_dir).get("plate") or {}
+            geom_f, _ = diagio.read_blocks(free_dir)
+            geom = {"radii": geom_f.sphere_radii, "n0": spheres["n0"],
+                    "nozzle_radius": spheres["nozzle_radius"],
+                    "virtual": geom_f.planes[0] if geom_f.planes else None,
+                    "plate": (float(raw["standoff_m"]), float(raw["standoff_m"]) + float(raw.get("thickness_m", 0.0)),
+                              0.5 * float(raw["size_y_m"]), 0.5 * float(raw["size_z_m"])) if raw else None}
+            diagplots.geometry_density(spheres["data"]["free"], spheres["data"]["plate"], geom,
+                                       out_dir / "geometry-density.png")
+            diagplots.sphere_profiles(spheres["profiles"]["free"], spheres["profiles"]["plate"],
+                                      out_dir / "sphere-profiles.png")
+            diagplots.sphere4_maps(spheres["maps"]["free"], spheres["maps"]["plate"],
+                                   out_dir / "sphere4-maps.png")
         diagplots.spanwise_cumulative(span_df, span, out_dir / "spanwise-cumulative.png")
         diagplots.plate_budget(cap, heat, out_dir / "plate-budget.png", first=first)
     return path

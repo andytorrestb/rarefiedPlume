@@ -76,3 +76,69 @@ def test_plate_budget_with_first_hits(tmp_path, monkeypatch):
     assert len(figs[0].axes) == 2 and len(figs[1].axes) == 3
     labels = [t.get_text() for t in figs[1].axes[0].get_xticklabels()]
     assert any("first hits" in label for label in labels)
+
+
+def _toy_fields():
+    import numpy as np
+    g = np.arange(0.25, 6.0, 0.5)
+    c = np.array(np.meshgrid(g, g[:10], g[:10], indexing="ij")).reshape(3, -1).T
+    r = np.linalg.norm(c, axis=1)
+    return {"time": "1", "C": c, "V": np.full(len(c), 0.125),
+            "fields": {"n": 1e20 / (1 + r ** 2), "U": c / np.maximum(r, 1e-9)[:, None] * 700.0,
+                       "T": 300.0 / (1 + r), "Ma": 2.0 + r, "Kn": 0.01 * (1 + r ** 2)}}
+
+
+def _toy_spheres():
+    import numpy as np
+    from plumetools.plateugf import spherefields as sf
+    from tests.unit.test_plateugf_spherefields import _exit
+    theta = sf.theta_centres(18)
+    data = _toy_fields()
+    prof = sf.sphere_profiles(None, [1.0, 2.0, 4.0], theta, exit_state=_exit(), data=data)
+    smap = sf.sphere_map(None, 4.0, theta, np.arange(0.0, 91.0, 10.0), data=data)
+    return data, prof, smap
+
+
+def test_sphere_figures_written(tmp_path):
+    from plumetools.plateugf import diagplots
+    data, prof, smap = _toy_spheres()
+    geom = {"radii": [1.0, 2.0, 4.0], "plate": (5.0, 5.25, 17.07, 5.94), "virtual": (5.0, 17.07, 5.94),
+            "nozzle_radius": 0.1, "n0": 6.6e20}
+    paths = [diagplots.geometry_density(data, data, geom, tmp_path / "geometry-density.png"),
+             diagplots.sphere_profiles(prof, prof, tmp_path / "sphere-profiles.png"),
+             diagplots.sphere4_maps(smap, smap, tmp_path / "sphere4-maps.png")]
+    for p in paths:
+        assert p.stat().st_size > 0 and p.with_suffix(".pdf").stat().st_size > 0
+
+
+def test_angular_titles_show_de(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots
+    free, plate = _pair(tmp_path)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    df, scal = diagnostics.angular(free, t0=0.0, cai=False)
+    diagplots.angular_vs_radius(df.assign(case="free"), {"free": {f"{R:g}": s for R, s in scal.items()},
+                                                         "plate": {}}, tmp_path / "a.png", d_e=0.2)
+    titles = [a.get_title() for a in figs[0].axes if a.get_title()]
+    assert any("(5 $D_e$)" in t for t in titles), titles
+
+
+def test_compare_writes_sphere_fields(tmp_path, monkeypatch):
+    from plumetools.plateugf import spherefields
+    from tests.unit.test_plateugf_spherefields import _exit
+    free, plate = _pair(tmp_path)
+    monkeypatch.setattr(spherefields, "read_fields", lambda case, time=None: _toy_fields())
+    monkeypatch.setattr(spherefields, "exit_state_of", lambda case: _exit())
+    out = tmp_path / "out"
+    summary = json.loads(diagnostics.compare(free, plate, out, cai=False).read_text())
+    assert summary["sphere_fields"] is not None and "no_sphere_fields" not in summary["flags"]
+    assert {"1", "2"} <= set(summary["sphere_fields"]["free"])
+    for stem in ("geometry-density", "sphere-profiles", "sphere4-maps"):
+        assert (out / f"{stem}.png").stat().st_size > 0
+    assert (out / "sphere_profiles.csv").stat().st_size > 0
+
+
+def test_compare_no_sphere_fields_flag(tmp_path):
+    free, plate = _pair(tmp_path)
+    summary = json.loads(diagnostics.compare(free, plate, tmp_path / "o", cai=False).read_text())
+    assert summary["sphere_fields"] is None and "no_sphere_fields" in summary["flags"]

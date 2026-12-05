@@ -91,13 +91,36 @@ The free twin's window starts at its sampling leg's start.
 | `heat_budget.csv` | upstream face: ṁ_inc, Q, e = Q/ṁ_inc, against Cai's; ln Q/Q_C = ln ṁ/ṁ_C + ln e/e_C |
 | `spanwise.csv` | cumulative normal-force fraction vs y and z, sim and Cai |
 | `history_binned.csv` | each load's history in block-width time bins |
-| `angular-vs-radius.png/.pdf`, `spanwise-cumulative.png/.pdf`, `plate-budget.png/.pdf` | the three figures |
+| `sphere_profiles.csv` | the averaged fields (n, U_r, T, Ma, Kn) on each sphere against θ, in the y-plane (z = 0) and z-plane (y = 0), free twin and plate case, with Cai's n, U_r, T, Ma |
+| `angular-vs-radius.png/.pdf`, `spanwise-cumulative.png/.pdf`, `plate-budget.png/.pdf` | the three flux and load figures |
+| `geometry-density.png/.pdf` | where the spheres are: n/n₀ on the two symmetry planes with the sphere arcs, the plate (plate case), the virtual plate (free twin, dashed) and the exit (red) |
+| `sphere-profiles.png/.pdf` | the gas on the spheres: n, U_r, T, Ma, Kn against θ; free twin, plate case, Cai; solid y-plane, dashed z-plane |
+| `sphere4-maps.png/.pdf` | the same fields over θ × azimuth on the largest sphere; free, plate and plate/free |
+
+**First hits** (history v2, solver `plate-diagnostics-v2`). Every parcel counts its
+plate impacts (`wallHits`, written with the cloud, kept through restarts and
+re-splits). An impact is a *first hit* when the parcel had not hit the plate
+before. `summary.json["first_hits"]`: `f_first` (first-hit mass rate over the
+injected rate, whole plate: each molecule arrives once, so ≤ 1), `f_first_up`
+(upstream face, comparable with the incident fraction and Cai), `hits_per_molecule`
+(all impacts over first hits), `e_first` and `e_repeat` (net energy delivered per kg
+by first and by repeat hits, upstream face) against `e_cai`, and
+`hit_number_fraction` (share of the incident mass on its 1st, 2nd, … ≥ 8th hit).
+The impact-counted totals (`f_plate_inc`, the heat decomposition) are unchanged.
+`plate-budget` gains the first-hit bar and an energy-per-kg panel.
+
+The sphere fields need the cell centres and volumes at the last time;
+`runCompare.sh` writes them (`postProcess -func writeCellCentres/writeCellVolumes`)
+when they are missing. `--no-fields` skips the sphere sampling.
 
 All values are for the full plate or the full plume: the symmetry multiplicity is
 applied once, in the post-processing. `M_half` and `F_half` are for half the plate,
 using `family.half_plate`'s definition and axis. Flags: `no_settle`, `few_batches`
 and `batch_sensitivity` (per load; the standard error is not trustworthy);
 `no_fields` (no averaged fields, so the spanwise load comes from the wall bands);
+`no_sphere_fields` (no C/V or fields: the sphere figures are skipped);
+`no_first_hits` (history v1 or no wall); `first_hits_exceed_injected` (more first
+hits than injected molecules: the counter was lost somewhere);
 `no_run_window`; `guard_violations:<n>` (crossings may have been missed: shorten
 Δt or move the sampling surfaces).
 

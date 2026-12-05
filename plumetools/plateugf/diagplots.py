@@ -9,8 +9,13 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
                           theta50 / theta90 ticks; lower strip free/Cai
     spanwise-cumulative   F_n(<s)/F_half vs s/(L/2) along y and z, sim vs Cai,
                           with the arm M_half/F_half marked
-    plate-budget          arrival fractions (Cai, free x = H, plate incident) and
-                          ln(Q/Q_C) = ln(mdot/mdot_C) + ln(e/e_C)
+    plate-budget          arrival fractions (Cai, free x = H, plate incident, plate
+                          first hits) and ln(Q/Q_C) = ln(mdot/mdot_C) + ln(e/e_C);
+                          energy per kg (Cai, first, repeat hits) with history v2
+    geometry-density      n/n0 on the two symmetry planes, free twin and plate case,
+                          with the sphere arcs, the plate, the virtual plate, the exit
+    sphere-profiles       n, U_r, T, Ma, Kn against theta on each sphere, both planes
+    sphere4-maps          the same fields over theta x azimuth on the largest sphere
 
 Colours: Okabe-Ito blue (free twin) and vermillion (plate run), validated for
 colour-vision deficiency; Cai is black. Every series is in the legend.
@@ -52,7 +57,7 @@ def _finite(v) -> bool:
     return v is not None and isinstance(v, (int, float)) and math.isfinite(v)
 
 
-def angular_vs_radius(df: pd.DataFrame, scalars: dict, out: Path) -> Path:
+def angular_vs_radius(df: pd.DataFrame, scalars: dict, out: Path, *, d_e: float | None = None) -> Path:
     """``df``: rows of :func:`diagnostics.angular` with a ``case`` column (free|plate);
     ``scalars``: ``{"free": {R: {...}}, "plate": {...}}`` (theta50/theta90)."""
     radii = sorted(df["R_m"].unique())
@@ -91,7 +96,7 @@ def angular_vs_radius(df: pd.DataFrame, scalars: dict, out: Path) -> Path:
                        transform=strip.transAxes, color="0.4", fontsize=8)
             strip.set_yticks([])
         ax.set_yscale("log")
-        ax.set_title(rf"$R = {R:g}$ m", fontsize=9)
+        ax.set_title(rf"$R = {R:g}$ m" + (rf" ({R / d_e:g} $D_e$)" if d_e else ""), fontsize=9)
         strip.axhline(1.0, color="0.5", lw=0.5)
         strip.set_xlabel(r"$\theta$ [deg]")
         strip.set_xlim(0, float(df["theta_hi"].max()))
@@ -184,4 +189,129 @@ def plate_budget(capture: dict, heat: dict, out: Path, *, first: dict | None = N
         energy.set_xticks(range(len(items)), [it[0] for it in items], rotation=15)
         energy.set_ylabel("net energy per kg [kJ/kg]")
         energy.set_title("energy delivered per kg, upstream face", fontsize=9)
+    return _save(fig, out)
+
+
+# --------------------------------------------------------------------------- #
+# where the spheres are, and the gas on them
+# --------------------------------------------------------------------------- #
+
+def geometry_density(free: dict, plate: dict, geom: dict, out: Path) -> Path:
+    """n/n0 on the symmetry planes (cell values, as viz draws them) with the sphere
+    arcs, the plate (plate case), the virtual plate (free twin) and the nozzle exit.
+    ``geom``: radii, plate = (x0, x1, half_y, half_z), virtual = (x, half_y, half_z),
+    nozzle_radius, n0."""
+    from matplotlib.colors import LogNorm
+    from matplotlib.patches import Rectangle
+    from plumetools.plateugf.viz import touching
+    fig, axes = plt.subplots(2, 2, figsize=(7.2, 6.0), constrained_layout=True)
+    norm = LogNorm(1e-7, 1.0)
+    image = None
+    theta = np.radians(np.linspace(0.0, 90.0, 91))
+    for row, (name, data) in enumerate((("free", free), ("plate", plate))):
+        c, v = data["C"], data["V"]
+        n = np.clip(np.asarray(data["fields"]["n"], float) / geom["n0"], 1e-7, 1.0)
+        for col, (axis, other, label, half) in enumerate(((2, 1, "y", 2), (1, 2, "z", 3))):
+            ax = axes[row, col]
+            cells = touching(c, v, axis)
+            if int(cells.sum()) >= 3:
+                image = ax.tripcolor(c[cells, 0], c[cells, other], n[cells], norm=norm,
+                                     cmap="viridis", shading="gouraud", rasterized=True)
+            for R in geom["radii"]:
+                ax.plot(R * np.cos(theta), R * np.sin(theta), color="w", lw=0.9)
+                ax.text(R * np.cos(np.radians(60)), R * np.sin(np.radians(60)), f"{R:g} m",
+                        color="w", fontsize=7, ha="left", va="bottom")
+            if name == "plate" and geom.get("plate"):
+                x0, x1 = geom["plate"][:2]
+                ax.add_patch(Rectangle((x0, 0.0), x1 - x0, geom["plate"][half], facecolor="0.85",
+                                       edgecolor="k", lw=0.8))
+            if name == "free" and geom.get("virtual"):
+                x = geom["virtual"][0]
+                ax.plot([x, x], [0.0, geom["virtual"][half - 1]], color="w", ls="--", lw=0.9)
+            ax.plot([0.0, 0.0], [0.0, geom["nozzle_radius"]], color="r", lw=2.0)
+            ax.set_xlim(float(c[:, 0].min()), float(c[:, 0].max()))
+            # the spheres, not the whole 19 m half-width, fill the panel
+            ax.set_ylim(0.0, min(float(c[:, other].max()), max(6.0, 1.5 * max(geom["radii"]))))
+            ax.set_aspect("equal", adjustable="box")
+            ax.set_xlabel("x [m]")
+            ax.set_ylabel(f"{label} [m]")
+            ax.set_title(f"{SOURCE_LABEL[name]}, {'z' if axis == 2 else 'y'} = 0", fontsize=9)
+    if image is not None:
+        fig.colorbar(image, ax=axes, label=r"$n/n_0$", shrink=0.8)
+    return _save(fig, out)
+
+
+def _profile_lines(ax, df, key, colour, *, cai: bool):
+    for plane, ls in (("y", "-"), ("z", "--")):
+        d = df[df["plane"] == plane]
+        if cai:
+            if f"{key}_cai" in d:
+                ax.plot(d["theta"], d[f"{key}_cai"], color=CAI, ls=ls, lw=0.9)
+        else:
+            ax.plot(d["theta"], d[key], color=colour, ls=ls, lw=1.1)
+
+
+def sphere_profiles(free: pd.DataFrame, plate: pd.DataFrame, out: Path) -> Path:
+    """Rows: the fields; columns: the spheres; free twin, plate case, Cai; solid in
+    the y-plane (z = 0), dashed in the z-plane (y = 0)."""
+    from plumetools.plateugf.spherefields import FIELDS
+    radii = sorted(free["radius"].unique())
+    fig, axes = plt.subplots(len(FIELDS), len(radii), figsize=(2.6 * len(radii), 1.7 * len(FIELDS)),
+                             sharex=True, squeeze=False, constrained_layout=True)
+    for c, R in enumerate(radii):
+        for r, (key, label, log) in enumerate(FIELDS):
+            ax = axes[r, c]
+            _profile_lines(ax, free[free["radius"] == R], key, FREE, cai=False)
+            _profile_lines(ax, plate[plate["radius"] == R], key, PLATE, cai=False)
+            _profile_lines(ax, free[free["radius"] == R], key, CAI, cai=True)
+            if log:
+                ax.set_yscale("log")
+            if c == 0:
+                ax.set_ylabel(label)
+            if r == 0:
+                ax.set_title(rf"$R = {R:g}$ m", fontsize=9)
+            if r == len(FIELDS) - 1:
+                ax.set_xlabel(r"$\theta$ [deg]")
+    handles = [Line2D([], [], color=FREE, label=SOURCE_LABEL["free"]),
+               Line2D([], [], color=PLATE, label=SOURCE_LABEL["plate"]),
+               Line2D([], [], color=CAI, label="Cai"),
+               Line2D([], [], color="0.4", ls="-", label="y-plane (z = 0)"),
+               Line2D([], [], color="0.4", ls="--", label="z-plane (y = 0)")]
+    fig.legend(handles=handles, loc="outside upper center", ncol=5, fontsize=7, frameon=False)
+    return _save(fig, out)
+
+
+def sphere4_maps(free: dict, plate: dict, out: Path) -> Path:
+    """Rows: the fields; columns: free twin, plate case, plate/free; over azimuth φ
+    (0 = y-plane, 90 = z-plane) and polar angle θ on one sphere."""
+    from matplotlib.colors import LogNorm, Normalize
+    from plumetools.plateugf.spherefields import FIELDS
+    fig, axes = plt.subplots(len(FIELDS), 3, figsize=(7.6, 1.9 * len(FIELDS)), squeeze=False,
+                             constrained_layout=True)
+    phi, theta = free["phi"], free["theta"]
+    for r, (key, label, log) in enumerate(FIELDS):
+        a, b = np.asarray(free[key], float), np.asarray(plate[key], float)
+        both = np.concatenate([a[np.isfinite(a)], b[np.isfinite(b)]])
+        pos = both[both > 0]
+        if log and pos.size:
+            norm = LogNorm(pos.min(), pos.max())
+        else:
+            norm = Normalize(*(np.nanmin(both), np.nanmax(both)) if both.size else (0, 1))
+        for c, values in enumerate((a, b)):
+            im = axes[r, c].pcolormesh(phi, theta, np.ma.masked_invalid(values), norm=norm,
+                                       cmap="viridis", shading="nearest", rasterized=True)
+        fig.colorbar(im, ax=axes[r, :2], label=label, shrink=0.9)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratio = np.where((a > 0) & np.isfinite(b), b / a, np.nan) if key != "U_r" else b - a
+        rnorm = LogNorm(0.1, 10.0) if key != "U_r" else Normalize(-300.0, 300.0)
+        im = axes[r, 2].pcolormesh(phi, theta, np.ma.masked_invalid(ratio), norm=rnorm, cmap="RdBu_r",
+                                   shading="nearest", rasterized=True)
+        fig.colorbar(im, ax=axes[r, 2], label="plate/free" if key != "U_r" else "plate − free [m/s]",
+                     shrink=0.9)
+    for c, title in enumerate((SOURCE_LABEL["free"], SOURCE_LABEL["plate"], "plate vs free")):
+        axes[0, c].set_title(title, fontsize=9)
+    for ax in axes[-1]:
+        ax.set_xlabel(r"azimuth $\varphi$ [deg] (0 = y-plane)")
+    for ax in axes[:, 0]:
+        ax.set_ylabel(r"$\theta$ [deg]")
     return _save(fig, out)
