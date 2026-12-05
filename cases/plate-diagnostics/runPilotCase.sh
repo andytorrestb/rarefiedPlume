@@ -13,7 +13,8 @@
 #
 # Per case: Allmesh (skipped when constant/polyMesh exists), Allrun (resumes after
 # a walltime stop: resubmit the same job), the wall clock, then the solver-output
-# checks history+blocks+wall-identity-raw, and identity on a plate case.
+# checks history+blocks+wall-identity-raw, and identity, wallhits-field and
+# first-hits on a plate case.
 if [ -z "${PBS_O_WORKDIR:-}" ]; then
     printf 'FAILED: PBS_O_WORKDIR is not set. Submit with msub from cases/plate-diagnostics\n' >&2
     exit 1
@@ -42,7 +43,7 @@ for case in $CASES; do
         printf '    run wall clock: %d s\n' $(( $(date +%s) - START ))
         python -m plumetools.plateugf finished . || { echo "    $case NOT finished: resubmit" >&2; exit 1; }
         checks=history+blocks+wall-identity-raw
-        [ "${case%_free}" = "$case" ] && checks=$checks+identity
+        [ "${case%_free}" = "$case" ] && checks=$checks+identity+wallhits-field+first-hits
         for t in ${checks//+/ }; do
             python -m plumetools.plateugf diag-check . --test "$t" || exit 1
         done
