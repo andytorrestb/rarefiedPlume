@@ -18,6 +18,9 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
     sphere4-maps          the same fields over theta x azimuth on the largest sphere
     cone-section          the circles a theta cone cuts on the spheres: rings seen
                           down the axis (n), and n, U_r, T, Kn around each circle
+    sphere-3d-<field>     the spheres in 3-D, the modelled quarter mirrored to the
+                          forward half, nested and cut open towards the viewer
+    sphere-quarters-<field>  each sphere alone, the modelled quarter only
 
 Colours: Okabe-Ito blue (free twin) and vermillion (plate run), validated for
 colour-vision deficiency; Cai is black. Every series is in the legend.
@@ -381,4 +384,129 @@ def cone_section(free: pd.DataFrame, plate: pd.DataFrame, theta: float, out: Pat
                   Line2D([], [], color="0.3", ls="--", label="free twin"),
                   Line2D([], [], color="0.3", ls=":", label="Cai")])
     fig.legend(handles=handles, loc="outside lower center", ncol=len(handles), fontsize=7, frameon=False)
+    return _save(fig, out)
+
+
+#: 3-D view: camera elevation and azimuth [deg]; the quarter facing it is cut away.
+VIEW = (20.0, -120.0)
+_QUARTERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))      # (sign y, sign z)
+_CUT = (-1, 1)                                         # faces the camera at VIEW
+
+
+def _edges(centres: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    c = np.asarray(centres, float)
+    mid = 0.5 * (c[1:] + c[:-1])
+    first = c[0] - (mid[0] - c[0]) if c.size > 1 else c[0] - 1.0
+    last = c[-1] + (c[-1] - mid[-1]) if c.size > 1 else c[-1] + 1.0
+    return np.clip(np.concatenate([[first], mid, [last]]), lo, hi)
+
+
+def _field_norm(maps: list[dict], key: str):
+    """One colour scale for every sphere and both cases: log for n and Kn, linear
+    otherwise; 1st-99th percentile so a few noisy cells do not set it."""
+    from matplotlib.colors import LogNorm, Normalize
+    from plumetools.plateugf.spherefields import FIELDS
+    log = dict((k, lg) for k, _, lg in FIELDS)[key]
+    v = np.concatenate([np.asarray(m[key], float).ravel() for m in maps])
+    v = v[np.isfinite(v) & ((v > 0) if log else True)]
+    if not v.size:
+        return LogNorm(1.0, 10.0) if log else Normalize(0.0, 1.0)
+    lo, hi = np.percentile(v, [1.0, 99.0])
+    hi = hi if hi > lo else lo * 1.0001 + 1e-30
+    return LogNorm(lo, hi) if log else Normalize(lo, hi)
+
+
+def _draw_sphere(ax, smap: dict, radius: float, key: str, norm, quarters) -> None:
+    th = np.radians(_edges(smap["theta"], 0.0, 90.0))[:, None]
+    ph = np.radians(_edges(smap["phi"], 0.0, 90.0))[None, :]
+    x = radius * np.cos(th) + 0.0 * ph
+    y = radius * np.sin(th) * np.cos(ph)
+    z = radius * np.sin(th) * np.sin(ph)
+    rgba = plt.cm.viridis(norm(np.ma.masked_invalid(np.asarray(smap[key], float))))
+    rgba[~np.isfinite(np.asarray(smap[key], float))] = (0.85, 0.85, 0.85, 0.35)
+    colours = np.zeros(x.shape + (4,))
+    colours[:-1, :-1] = rgba
+    for sy, sz in quarters:
+        ax.plot_surface(x, sy * y, sz * z, facecolors=colours, rstride=1, cstride=1,
+                        linewidth=0, antialiased=False, shade=False, rasterized=True)
+
+
+def _draw_plate(ax, geom: dict, lim: float, quarter_only: bool) -> None:
+    if not geom.get("plate"):
+        return
+    x0, _, hy, hz = geom["plate"]
+    ly, lz = min(hy, lim), min(hz, lim)
+    ys = np.array([0.0 if quarter_only else -ly, ly])
+    zs = np.array([0.0 if quarter_only else -lz, lz])
+    # an outline, not a filled face: mplot3d has no true depth test, so a face at
+    # x = 5 m would paint over spheres that lie in front of it
+    ax.plot([x0] * 5, ys[[0, 1, 1, 0, 0]], zs[[0, 0, 1, 1, 0]], color="0.35", lw=1.2)
+    ax.text(x0, ys[0], zs[1] * 1.05, "plate", fontsize=7, color="0.3")
+
+
+def _style_3d(ax, xlim, lim, quarter_only):
+    lo = 0.0 if quarter_only else -lim
+    ax.set_xlim(*xlim)
+    ax.set_ylim(lo, lim)
+    ax.set_zlim(lo, lim)
+    ax.set_box_aspect((xlim[1] - xlim[0], lim - lo, lim - lo))
+    ax.view_init(*VIEW)
+    ax.set_xlabel("x [m]", labelpad=-2)
+    ax.set_ylabel("y [m]", labelpad=-2)
+    ax.set_zlabel("z [m]", labelpad=-2)
+    ax.tick_params(labelsize=6, pad=0)
+
+
+def _label(key: str) -> str:
+    from plumetools.plateugf.spherefields import FIELDS
+    return dict((k, lab) for k, lab, _ in FIELDS)[key]
+
+
+def sphere_3d(free: dict, plate: dict, geom: dict, key: str, out: Path) -> Path:
+    """The spheres nested in 3-D, coloured by ``key``: the modelled quarter mirrored
+    across y = 0 and z = 0 to the forward half, the quarter facing the viewer cut
+    away; nozzle axis and plate (clipped to the view). ``free``/``plate``: radius ->
+    :func:`plumetools.plateugf.spherefields.sphere_map`. Grey: no sample."""
+    from matplotlib.cm import ScalarMappable
+    radii = sorted(free)
+    norm = _field_norm([m for d in (free, plate) for m in d.values()], key)
+    lim = 1.1 * max(radii)
+    xlim = (0.0, max(lim, (geom["plate"][0] + 0.3) if geom.get("plate") else lim))
+    fig = plt.figure(figsize=(10.0, 5.0), constrained_layout=True)
+    axes = [fig.add_subplot(1, 2, i + 1, projection="3d") for i in range(2)]
+    keep = [q for q in _QUARTERS if q != _CUT]
+    for ax, (name, maps) in zip(axes, (("free", free), ("plate", plate))):
+        for R in radii:
+            _draw_sphere(ax, maps[R], R, key, norm, keep)
+        ax.plot([0.0, xlim[1]], [0, 0], [0, 0], color="k", lw=0.8, ls="--")
+        _draw_plate(ax, geom, lim, quarter_only=False)
+        _style_3d(ax, xlim, lim, quarter_only=False)
+        ax.set_title(f"{SOURCE_LABEL[name]}: R = {', '.join(f'{R:g}' for R in radii)} m", fontsize=9)
+    fig.colorbar(ScalarMappable(norm=norm, cmap="viridis"), ax=axes, label=_label(key), shrink=0.7)
+    return _save(fig, out)
+
+
+def sphere_quarters(free: dict, plate: dict, geom: dict, key: str, out: Path) -> Path:
+    """Each sphere alone, the modelled quarter only (as simulated), coloured by
+    ``key`` on one scale; rows free twin and plate case. The plate is drawn where
+    it falls inside the panel, otherwise its position is noted."""
+    from matplotlib.cm import ScalarMappable
+    radii = sorted(free)
+    norm = _field_norm([m for d in (free, plate) for m in d.values()], key)
+    fig = plt.figure(figsize=(3.3 * len(radii), 6.4), constrained_layout=True)
+    axes = []
+    for r, (name, maps) in enumerate((("free", free), ("plate", plate))):
+        for c, R in enumerate(radii):
+            ax = fig.add_subplot(2, len(radii), r * len(radii) + c + 1, projection="3d")
+            axes.append(ax)
+            lim = 1.1 * R
+            _draw_sphere(ax, maps[R], R, key, norm, [(1, 1)])
+            if geom.get("plate") and geom["plate"][0] <= lim:
+                _draw_plate(ax, geom, lim, quarter_only=True)
+            elif geom.get("plate"):
+                ax.text2D(0.02, 0.02, f"plate at x = {geom['plate'][0]:g} m", transform=ax.transAxes,
+                          fontsize=6, color="0.3")
+            _style_3d(ax, (0.0, lim), lim, quarter_only=True)
+            ax.set_title(f"{SOURCE_LABEL[name]}, R = {R:g} m", fontsize=8)
+    fig.colorbar(ScalarMappable(norm=norm, cmap="viridis"), ax=axes, label=_label(key), shrink=0.6)
     return _save(fig, out)

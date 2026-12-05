@@ -681,6 +681,12 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                                    out_dir / "sphere4-maps.png")
             diagplots.cone_section(spheres["cone"]["free"], spheres["cone"]["plate"],
                                    spheres["cone"]["theta"], out_dir / "cone-section.png")
+            from plumetools.plateugf.spherefields import FIELDS
+            for key, _, _ in FIELDS:
+                for draw, stem in ((diagplots.sphere_3d, "sphere-3d"),
+                                   (diagplots.sphere_quarters, "sphere-quarters")):
+                    draw(spheres["maps_all"]["free"], spheres["maps_all"]["plate"], geom, key,
+                         out_dir / f"{stem}-{key}.png")
         diagplots.spanwise_cumulative(span_df, span, out_dir / "spanwise-cumulative.png")
         diagplots.plate_budget(cap, heat, out_dir / "plate-budget.png", first=first)
     return path

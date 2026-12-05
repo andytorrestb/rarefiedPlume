@@ -220,6 +220,8 @@ def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
     phi_deg = np.arange(0.0, 90.0 + 1e-9, 2.0) if phi_deg is None else phi_deg
     maps = {name: sphere_map(d, map_radius, theta_deg, phi_deg, data=data)
             for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
+    maps_all = {name: {float(R): sphere_map(d, float(R), theta_deg, phi_deg, data=data) for R in radii}
+                for name, d, data in (("free", free_dir, free_data), ("plate", plate_dir, plate_data))}
     cone = {"theta": float(cone_theta),
             **{name: cone_section(data, radii, cone_theta, phi_deg, exit_state=exit_state)
                for name, data in (("free", free_data), ("plate", plate_data))}}
@@ -242,6 +244,7 @@ def collect(free_dir: Path, plate_dir: Path, radii, theta_deg: np.ndarray, *,
                     if len(f) else float("nan")}
             summary[name][key] = per
     return {"profiles": profiles, "maps": maps, "map_radius": map_radius, "cone": cone,
+            "maps_all": maps_all,
             "data": {"free": free_data, "plate": plate_data},
             "n0": float(exit_state.number_density_per_m3),
             "nozzle_radius": 0.5 * float(exit_state.diameter_m), "summary": summary}

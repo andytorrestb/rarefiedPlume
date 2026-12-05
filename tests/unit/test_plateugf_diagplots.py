@@ -133,7 +133,8 @@ def test_compare_writes_sphere_fields(tmp_path, monkeypatch):
     summary = json.loads(diagnostics.compare(free, plate, out, cai=False).read_text())
     assert summary["sphere_fields"] is not None and "no_sphere_fields" not in summary["flags"]
     assert {"1", "2"} <= set(summary["sphere_fields"]["free"])
-    for stem in ("geometry-density", "sphere-profiles", "sphere4-maps", "cone-section"):
+    for stem in ("geometry-density", "sphere-profiles", "sphere4-maps", "cone-section",
+                 "sphere-3d-n", "sphere-3d-Kn", "sphere-quarters-n", "sphere-quarters-Kn"):
         assert (out / f"{stem}.png").stat().st_size > 0
     assert (out / "sphere_profiles.csv").stat().st_size > 0
     assert (out / "cone_section.csv").stat().st_size > 0
@@ -163,3 +164,36 @@ def test_cli_cone_theta_refused(tmp_path):
     for bad in ("95", "0"):
         with pytest.raises(SystemExit):
             workflow.main(["diagnostics", "compare", str(tmp_path), str(tmp_path), "--cone-theta", bad])
+
+
+def _toy_maps(nan_radius=None):
+    import numpy as np
+    from plumetools.plateugf import spherefields as sf
+    data = _toy_fields()
+    theta, phi = sf.theta_centres(18), np.arange(0.0, 91.0, 10.0)
+    maps = {}
+    for R in (1.0, 2.0, 4.0):
+        m = sf.sphere_map(None, R, theta, phi, data=data)
+        if R == nan_radius:
+            m = {k: (np.full_like(v, np.nan) if k not in ("theta", "phi") else v) for k, v in m.items()}
+        maps[R] = m
+    return maps
+
+
+def test_sphere_3d_and_quarters_written(tmp_path):
+    from plumetools.plateugf import diagplots
+    from plumetools.plateugf.spherefields import FIELDS
+    maps = _toy_maps()
+    geom = {"radii": [1.0, 2.0, 4.0], "plate": (5.0, 5.25, 17.07, 5.94)}
+    for key, _, _ in FIELDS:
+        for fn, stem in ((diagplots.sphere_3d, "sphere-3d"), (diagplots.sphere_quarters, "sphere-quarters")):
+            p = fn(maps, maps, geom, key, tmp_path / f"{stem}-{key}.png")
+            assert p.stat().st_size > 0 and p.with_suffix(".pdf").stat().st_size > 0
+
+
+def test_sphere_3d_no_plate_and_all_nan(tmp_path):
+    from plumetools.plateugf import diagplots
+    maps = _toy_maps(nan_radius=4.0)
+    geom = {"radii": [1.0, 2.0, 4.0], "plate": None}
+    assert diagplots.sphere_3d(maps, maps, geom, "n", tmp_path / "a.png").stat().st_size > 0
+    assert diagplots.sphere_quarters(maps, maps, geom, "U_r", tmp_path / "b.png").stat().st_size > 0

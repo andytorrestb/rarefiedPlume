@@ -96,6 +96,9 @@ The free twin's window starts at its sampling leg's start.
 | `geometry-density.png/.pdf` | where the spheres are: n/n₀ on the two symmetry planes with the sphere arcs, the plate (plate case), the virtual plate (free twin, dashed) and the exit (red) |
 | `sphere-profiles.png/.pdf` | the gas on the spheres: n, U_r, T, Ma, Kn against θ; free twin, plate case, Cai; solid y-plane, dashed z-plane |
 | `sphere4-maps.png/.pdf` | the same fields over θ × azimuth on the largest sphere; free, plate and plate/free |
+| `sphere-3d-<field>.png/.pdf` | the spheres in 3-D (field = n, U_r, T, Ma, Kn): the modelled quarter mirrored to the forward half, nested, the quarter facing the viewer cut away; plate outline; free and plate side by side |
+| `sphere-quarters-<field>.png/.pdf` | each sphere alone, the modelled quarter only, free (top) and plate (bottom) |
+| `cone-section.png/.pdf`, `cone_section.csv` | the circles a cone of half-angle θ (default 30°) cuts on the spheres: rings seen down the axis coloured by n, and n, U_r, T, Kn around each circle with Cai |
 
 **First hits** (history v2, solver `plate-diagnostics-v2`). Every parcel counts its
 plate impacts (`wallHits`, written with the cloud, kept through restarts and
@@ -111,7 +114,9 @@ The impact-counted totals (`f_plate_inc`, the heat decomposition) are unchanged.
 
 The sphere fields need the cell centres and volumes at the last time;
 `runCompare.sh` writes them (`postProcess -func writeCellCentres/writeCellVolumes`)
-when they are missing. `--no-fields` skips the sphere sampling.
+when they are missing. `--no-fields` skips the sphere sampling; `--cone-theta DEG` sets the cone
+angle (0 < DEG < 90). Sphere samples read NaN off the mesh and, for T and Ma,
+in cells with T_tr < 1 K (too few parcels for a temperature).
 
 All values are for the full plate or the full plume: the symmetry multiplicity is
 applied once, in the post-processing. `M_half` and `F_half` are for half the plate,
