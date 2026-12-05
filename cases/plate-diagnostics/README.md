@@ -106,8 +106,15 @@ Across the compared cases, `runCompare.sh` then writes
 
 | file | content |
 |---|---|
-| `sphere-family.png/.pdf` | n/n_Cai, U_r/U_r,Cai, T/T_Cai against θ on each sphere, one colour per Kn, plate solid, free dashed |
-| `sphere_family.csv` | per Kn and radius: `rms_ln_free` (Cai-mass-flux-weighted RMS of ln(n_free/n_Cai): collisions), `theta10` (smallest θ with n_plate/n_free > 1.1: reach of the plate), `backflow` (inward/outward mass flow, plate case), `ur_axis_ratio` (U_r plate/free on the axis) |
+| `sphere-family.png/.pdf` | against θ on each sphere: n, U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, and the outward mass flux per steradian over Cai's; one colour per Kn, plate solid, free dashed |
+| `sphere_family.csv` | per Kn and radius: `rms_ln_free` (Cai-mass-flux-weighted RMS of ln(n_free/n_Cai): collisions), `theta10` (smallest θ with n_plate/n_free > 1.1: reach of the plate), `backflow` (inward/outward mass flow, plate case), `ur_axis_ratio` (U_r plate/free on the axis), `theta50_*`/`theta90_*` (angles holding 50/90 % of the outward mass flow; free, plate, Cai), `alpha_free` (Cai-flux-weighted mean α_free − α_Cai) |
+
+The sphere velocities are split into U_r (outward from the exit centre),
+U_θ (along the sphere, positive away from the axis), U_⊥ = √(U_y² + U_z²)
+(sideways from the axis) and the flow angle α = atan2(U_θ, U_r): 0 for
+straight flight from the nozzle. In plate cases, where outgoing and reflected
+gas overlap, these are the mean of both streams; the mass-flux row and
+θ50/θ90 (molecules counted) do not have that limitation.
 
 **First hits** (history v2, solver `plate-diagnostics-v2`). Every parcel counts its
 plate impacts (`wallHits`, written with the cloud, kept through restarts and

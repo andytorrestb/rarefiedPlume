@@ -520,38 +520,67 @@ def sphere_quarters(free: dict, plate: dict, geom: dict, key: str, out: Path) ->
     return _save(fig, out)
 
 
+def _family_row(key: str, d: pd.DataFrame, ang: pd.DataFrame, radius: float, kind: str):
+    """θ and the plotted quantity of one row of ``sphere-family`` (None when the
+    columns are missing, e.g. profiles written before the flow angle)."""
+    if key == "flux":
+        a = ang[(ang["case"] == kind) & (ang["R_m"] == radius)].sort_values("theta_lo")
+        if a.empty:
+            return None
+        with np.errstate(divide="ignore", invalid="ignore"):
+            y = a["dmdOmega_out"].to_numpy() / a["dmdOmega_cai"].to_numpy()
+        return 0.5 * (a["theta_lo"] + a["theta_hi"]).to_numpy(), y
+    if key not in d or f"{key}_cai" not in d:
+        return None
+    with np.errstate(divide="ignore", invalid="ignore"):
+        y = (d[key] - d[f"{key}_cai"]).to_numpy() if key == "alpha" else (d[key] / d[f"{key}_cai"]).to_numpy()
+    return d["theta"].to_numpy(), y
+
+
+#: sphere-family rows: key, label, log axis, Cai's reference value.
+FAMILY_ROWS = (("n", r"$n / n_\mathrm{Cai}$", True, 1.0),
+               ("U_r", r"$U_r / U_{r,\mathrm{Cai}}$", False, 1.0),
+               ("U_perp", r"$U_\perp / U_{\perp,\mathrm{Cai}}$", False, 1.0),
+               ("alpha", r"$\alpha - \alpha_\mathrm{Cai}$ [deg]", False, 0.0),
+               ("T", r"$T_{tr} / T_\mathrm{Cai}$", False, 1.0),
+               ("flux", r"$\dot m''_\mathrm{out} / \dot m''_\mathrm{Cai}$", True, 1.0))
+
+
 def sphere_family(cases: dict, out: Path) -> Path:
-    """Columns: the spheres; rows n/n_Cai (log), U_r/U_r,Cai, T/T_Cai; one colour
-    per Kn case (sequential in log Kn), plate solid, free twin dashed; 1 = Cai.
+    """Columns: the spheres; rows n, U_r, U_⊥ over Cai's, the flow angle minus
+    Cai's (positive = bending away from the axis more than Cai), T over Cai's, and
+    the outward mass flux per steradian over Cai's (angular tally: how wide the
+    plume spreads). One colour per Kn case (sequential in log Kn), plate solid,
+    free twin dashed; dotted = Cai. In the plate case the velocities are the mean
+    of outgoing and reflected gas where both are present.
     ``cases``: :func:`plumetools.plateugf.spherefamily.load`."""
-    rows = (("n", r"$n / n_\mathrm{Cai}$", True), ("U_r", r"$U_r / U_{r,\mathrm{Cai}}$", False),
-            ("T", r"$T_{tr} / T_\mathrm{Cai}$", False))
     radii = sorted({float(r) for c in cases.values() for r in c["profiles"]["radius"].unique()})
     kns = np.log10([c["kn"] for c in cases.values()])
     span = (kns.max() - kns.min()) or 1.0
     colours = {name: plt.cm.viridis(0.85 * (math.log10(c["kn"]) - kns.min()) / span)
                for name, c in cases.items()}
-    fig, axes = plt.subplots(len(rows), len(radii), figsize=(2.7 * len(radii), 2.0 * len(rows)),
+    fig, axes = plt.subplots(len(FAMILY_ROWS), len(radii), figsize=(2.7 * len(radii), 1.75 * len(FAMILY_ROWS)),
                              sharex=True, squeeze=False, constrained_layout=True)
     for name, c in cases.items():
-        prof = c["profiles"]
+        prof, ang = c["profiles"], c["angular"]
         for j, R in enumerate(radii):
             for kind, ls in (("plate", "-"), ("free", "--")):
                 d = prof[(prof["case"] == kind) & (prof["radius"] == R)].sort_values("theta")
-                for i, (key, _, _) in enumerate(rows):
-                    with np.errstate(divide="ignore", invalid="ignore"):
-                        y = d[key].to_numpy() / d[f"{key}_cai"].to_numpy()
-                    y = np.where(np.isfinite(y), y, np.nan)
-                    axes[i, j].plot(d["theta"], y, color=colours[name], ls=ls, lw=1.1)
+                for i, (key, _, _, _) in enumerate(FAMILY_ROWS):
+                    got = _family_row(key, d, ang, R, kind)
+                    if got is not None:
+                        x, y = got
+                        axes[i, j].plot(x, np.where(np.isfinite(y), y, np.nan), color=colours[name],
+                                        ls=ls, lw=1.1)
     for j, R in enumerate(radii):
         axes[0, j].set_title(rf"$R = {R:g}$ m", fontsize=9)
         axes[-1, j].set_xlabel(r"$\theta$ [deg]")
-        for i, (_, label, log) in enumerate(rows):
-            axes[i, j].axhline(1.0, color=CAI, lw=0.7, ls=":")
+        for i, (_, label, log, ref) in enumerate(FAMILY_ROWS):
+            axes[i, j].axhline(ref, color=CAI, lw=0.7, ls=":")
             if log:
                 axes[i, j].set_yscale("log")
             if j == 0:
-                axes[i, j].set_ylabel(label)
+                axes[i, j].set_ylabel(label, fontsize=8)
     handles = ([Line2D([], [], color=colours[n], label=n.replace("Kn", "Kn = ").replace("p", "."))
                 for n in cases]
                + [Line2D([], [], color="0.3", ls="-", label="plate"),

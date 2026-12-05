@@ -12,7 +12,13 @@ numbers on two separate effects, per Kn and sphere radius:
   NaN if never;
 * ``backflow`` -- inward over outward mass flow through the sphere in the plate
   case, from the angular tally (molecules counted, not averaged);
-* ``ur_axis_ratio`` -- U_r plate / U_r free on the axis (first θ bin).
+* ``ur_axis_ratio`` -- U_r plate / U_r free on the axis (first θ bin);
+* ``theta50_*``, ``theta90_*`` -- the angles enclosing 50 / 90 % of the outward
+  mass flow through the sphere (free twin, plate case, Cai), from the angular
+  tally: how wide the plume spreads;
+* ``alpha_free`` -- the free plume's net turning: the Cai-mass-flux-weighted mean
+  of α_free − α_Cai [deg], α the flow angle from straight outward flight
+  (positive = bending away from the axis). NaN for profiles written before α.
 
 Profiles are the mean of the y- and z-plane arcs.
 """
@@ -58,6 +64,21 @@ def _one(df: pd.DataFrame, case: str, radius: float) -> pd.DataFrame:
     return df[(df["case"] == case) & (df["radius"] == radius)].sort_values("theta").reset_index(drop=True)
 
 
+def spread(angular: pd.DataFrame, radius: float, column: str, *, case: str = "free") -> tuple[float, float]:
+    """θ50 and θ90 [deg] of ``column`` (dm/dΩ) through the sphere of ``radius`` in
+    ``case``: the cumulative Σ dm/dΩ ΔΩ from the axis, linear within a bin. NaN when
+    the total is not positive."""
+    a = angular[(angular["case"] == case) & (angular["R_m"] == radius)].sort_values("theta_lo")
+    if a.empty:
+        return float("nan"), float("nan")
+    domega = np.cos(np.radians(a["theta_lo"])) - np.cos(np.radians(a["theta_hi"]))
+    cum = np.concatenate([[0.0], np.cumsum(np.nan_to_num(a[column].to_numpy() * domega.to_numpy()))])
+    if not cum[-1] > 0:
+        return float("nan"), float("nan")
+    edges = np.concatenate([[a["theta_lo"].iloc[0]], a["theta_hi"].to_numpy()])
+    return tuple(float(np.interp(q * cum[-1], cum, edges)) for q in (0.5, 0.9))
+
+
 def metrics(case: dict) -> pd.DataFrame:
     """The four numbers per sphere radius of one Kn case."""
     prof, ang = case["profiles"], case["angular"]
@@ -80,10 +101,22 @@ def metrics(case: dict) -> pd.DataFrame:
         dom_p = np.cos(np.radians(a_plate["theta_lo"])) - np.cos(np.radians(a_plate["theta_hi"]))
         out = float(np.nansum(a_plate["dmdOmega_out"] * dom_p))
         back = float(np.nansum(a_plate["dmdOmega_in"] * dom_p)) / out if out > 0 else float("nan")
+        if "alpha" in free and "alpha_cai" in free:
+            d_alpha = (free["alpha"] - free["alpha_cai"]).to_numpy()
+            ok_a = np.isfinite(d_alpha[:k]) & np.isfinite(weight[:k]) & (weight[:k] > 0)
+            alpha_free = float(np.sum(weight[:k][ok_a] * d_alpha[:k][ok_a]) / np.sum(weight[:k][ok_a])) \
+                if ok_a.any() else float("nan")
+        else:
+            alpha_free = float("nan")
+        spreads = {}
+        for label, column, kind in (("free", "dmdOmega_out", "free"), ("plate", "dmdOmega_out", "plate"),
+                                    ("cai", "dmdOmega_cai", "free")):
+            spreads[f"theta50_{label}"], spreads[f"theta90_{label}"] = spread(ang, radius, column, case=kind)
         u_free, u_plate = free["U_r"].iloc[0], plate["U_r"].iloc[0]
         rows.append({"kn": case["kn"], "radius": float(radius), "rms_ln_free": rms, "theta10": theta10,
                      "backflow": back,
-                     "ur_axis_ratio": float(u_plate / u_free) if u_free else float("nan")})
+                     "ur_axis_ratio": float(u_plate / u_free) if u_free else float("nan"),
+                     **spreads, "alpha_free": alpha_free})
     return pd.DataFrame(rows)
 
 

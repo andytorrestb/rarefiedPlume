@@ -11,7 +11,7 @@ THETA = np.arange(90) + 0.5
 
 
 def _write_case(root, name, *, free_factor=2.0, plate_jump=40.0, backflow=0.25, ur_ratio=0.5,
-                nan_row=False, radii=(1.0, 2.0)):
+                nan_row=False, radii=(1.0, 2.0), alpha_shift=None, uniform=False):
     d = root / name
     d.mkdir(parents=True)
     rows, ang = [], []
@@ -31,8 +31,13 @@ def _write_case(root, name, *, free_factor=2.0, plate_jump=40.0, backflow=0.25, 
                                   "T_cai": t_cai, "Ma_cai": 3.0, "case": case})
                 if nan_row and case == "free":
                     f.loc[10, "n"] = np.nan
+                if alpha_shift is not None:
+                    f["alpha_cai"], f["alpha"] = 1.0, 1.0 + alpha_shift
+                    f["U_perp_cai"] = u_cai * np.sin(np.radians(THETA))
+                    f["U_perp"] = 1.1 * f["U_perp_cai"]
+                    f["U_theta_cai"], f["U_theta"] = 0.0, 5.0
                 rows.append(f)
-            out = 1e-7 * np.cos(np.radians(THETA))
+            out = np.full(90, 1e-7) if uniform else 1e-7 * np.cos(np.radians(THETA))
             ang.append(pd.DataFrame({"R_m": R, "theta_lo": THETA - 0.5, "theta_hi": THETA + 0.5,
                                      "dmdOmega_out": out,
                                      "dmdOmega_in": backflow * out if case == "plate" else 0.0,
@@ -122,3 +127,47 @@ def test_write_outputs(tmp_path):
 def test_cli_family_empty_exits_2(tmp_path):
     from plumetools.plateugf import workflow
     assert workflow.main(["diagnostics", "family", str(tmp_path)]) == 2
+
+
+def test_spread_uniform(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_case(tmp_path, "Kn1", uniform=True)
+    ang = sfam.load(tmp_path)["Kn1"]["angular"]
+    t50, t90 = sfam.spread(ang, 1.0, "dmdOmega_out", case="free")
+    assert t50 == pytest.approx(60.0, abs=0.05)
+    assert t90 == pytest.approx(math.degrees(math.acos(0.1)), abs=0.05)
+
+
+def test_spread_zero_nan(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_case(tmp_path, "Kn1")
+    ang = sfam.load(tmp_path)["Kn1"]["angular"]
+    assert all(math.isnan(v) for v in sfam.spread(ang, 1.0, "dmdOmega_in", case="free"))
+
+
+def test_alpha_free_weighted(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_case(tmp_path, "Kn1", alpha_shift=3.0)
+    m = sfam.metrics(sfam.load(tmp_path)["Kn1"])
+    assert np.allclose(m["alpha_free"], 3.0)
+    for col in ("theta50_free", "theta90_free", "theta50_plate", "theta90_plate", "theta50_cai", "theta90_cai"):
+        assert m[col].notna().all()
+
+
+def test_family_old_csv(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    csv = sfam.write(tmp_path)
+    df = pd.read_csv(csv)
+    assert df["alpha_free"].isna().all()
+    assert (tmp_path / "family" / "sphere-family.png").stat().st_size > 0
+
+
+def test_family_figure_rows(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_case(tmp_path, "Kn100", alpha_shift=2.0)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.sphere_family(sfam.load(tmp_path), tmp_path / "f.png")
+    rows = {round(a.get_position().y0, 3) for a in figs[0].axes}
+    assert len(rows) == 6
