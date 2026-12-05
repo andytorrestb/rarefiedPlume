@@ -1,0 +1,58 @@
+"""Sampling the averaged cell fields on the diagnostic spheres, beside Cai."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from plumetools.nozzleplume.exitstate import ExitState
+from plumetools.cai2012.gas import VhsSpecies
+
+
+def _exit():
+    ar = VhsSpecies(name="Ar", mass_kg=6.63e-26, diameter_m=4.17e-10, omega=0.74,
+                    t_ref_K=273.0, internal_degrees_of_freedom=0)
+    return ExitState(species=ar, temperature_K=300.0, speed_m_per_s=706.9529287292854,
+                     number_density_per_m3=6.62e20, diameter_m=0.2)
+
+
+def test_arc_points_geometry():
+    from plumetools.plateugf import spherefields as sf
+    p = sf.arc_points(2.0, np.array([0.0, 90.0]), "z")
+    assert np.allclose(p, [[2.0, 0.0, 0.0], [0.0, 0.0, 2.0]], atol=1e-12)
+    p = sf.arc_points(1.0, np.array([30.0]), "y")
+    assert np.allclose(p, [[np.cos(np.pi / 6), 0.5, 0.0]])
+    m = sf.map_points(4.0, np.array([90.0]), np.array([0.0, 90.0]))
+    assert m.shape == (1, 2, 3)
+    assert np.allclose(m[0], [[0.0, 4.0, 0.0], [0.0, 0.0, 4.0]], atol=1e-12)
+    with pytest.raises(ValueError):
+        sf.arc_points(1.0, np.array([0.0]), "x")
+
+
+def test_sample_nearest_and_outside():
+    from plumetools.plateugf import spherefields as sf
+    g = np.arange(3) + 0.5                                   # unit cells, centres 0.5..2.5
+    centres = np.array(np.meshgrid(g, g, g, indexing="ij")).reshape(3, -1).T
+    volumes = np.ones(len(centres))
+    values = centres @ np.array([1.0, 10.0, 100.0])
+    got = sf.sample(centres, volumes, {"f": values}, np.array([[0.6, 1.4, 2.3], [8.0, 1.5, 1.5]]))
+    assert got["f"][0] == 0.5 + 15.0 + 250.0
+    assert np.isnan(got["f"][1])
+
+
+def test_cai_axis_matches_centerline():
+    from plumetools.cai2012 import analytical
+    from plumetools.plateugf import spherefields as sf
+    e = _exit()
+    x = np.array([1.0, 2.0, 4.0])
+    got = sf.cai_at(np.stack([x, 0 * x, 0 * x], axis=1), e)
+    s0 = e.speed_m_per_s * np.sqrt(e.species.mass_kg / (2 * 1.380649e-23 * e.temperature_K))
+    ref = analytical.centerline_profile(x, 0.1, s0)
+    assert np.allclose(got["n"] / e.number_density_per_m3, ref["n_over_n0"], rtol=1e-6)
+    assert np.allclose(got["T"] / e.temperature_K, ref["T_over_T0"], rtol=1e-6)
+    assert np.all(got["U_r"] > 0) and np.all(got["Ma"] > 0)
+
+
+def test_radial_velocity_projection():
+    from plumetools.plateugf import spherefields as sf
+    points = sf.arc_points(2.0, np.array([60.0]), "y")
+    assert np.isclose(sf.radial(points, np.array([[1.0, 0.0, 0.0]]))[0], 0.5)
