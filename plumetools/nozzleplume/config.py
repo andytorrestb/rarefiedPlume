@@ -446,9 +446,10 @@ _OPTIONAL_SECTIONS = {
 _TOP_LEVEL = (set(_REQUIRED_SECTIONS) | set(_OPTIONAL_SECTIONS)
               | {"plate", "model", "meta", "diagnostics",
                  "execution_profile",
-                 # plumetools.plateugf.diagdict's in-run sampling settings; read
-                 # there from the raw YAML, never by nozzleplume.
-                 "plate_diagnostics"})
+                 # plumetools.plateugf.diagdict's in-run sampling settings and
+                 # plumetools.plateugf.autostop's; read there from the raw YAML,
+                 # never by nozzleplume.
+                 "plate_diagnostics", "autostop"})
 
 
 def _build(cls, data, where: str):

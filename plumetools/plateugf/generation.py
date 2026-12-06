@@ -204,6 +204,9 @@ def _with_twins(study: dict, configs: list[tuple[PlannedCase, dict]]) -> list[tu
     if diag:
         for _, cfg in configs:
             cfg["plate_diagnostics"] = diagnostics_section(diag, cfg, twin=False)
+    if study.get("autostop"):          # plumetools.plateugf.autostop; twins copy cfg below
+        for _, cfg in configs:
+            cfg["autostop"] = dict(study["autostop"])
     twins_cfg = study.get("free_twins")
     if not twins_cfg:
         return configs

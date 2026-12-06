@@ -48,6 +48,20 @@ diagnostics:
   flush_rows: 2000
   surface_clearance_fraction: 0.5
 
+# Auto-stop (plumetools.plateugf.autostop; spec 2026-12-06-run-autostop-design.md),
+# copied into every case.yaml (twins too). Allrun ends the startup leg once every
+# monitored series has settled, and the sampling leg once every sampled mean has
+# 2 SEM / |mean| <= precision; today's leg ends stay as hard caps. A NO_AUTOSTOP
+# file in a case (or enabled: false here) turns it off.
+autostop:
+  enabled: true
+  precision: 0.005                     # 2 SEM / |mean| of every monitored series
+  min_startup_plate_transits: 2.0      # plate transit = stand-off / exit speed
+  settled_window_plate_transits: 1.0
+  min_sampling_plate_transits: 3.0     # owner decision 2026-12-06 (today: 4.2)
+  check_minutes: 10
+  consecutive: 2
+
 # Identical to cases/plate-unigas/study.yaml.
 sizing:
   floor_m: 0.01

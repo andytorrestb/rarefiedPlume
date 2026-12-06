@@ -121,3 +121,13 @@ def test_collisionless_no_plate(generated):
     pts = np.array([[1.0, 0.0, 0.0], [4.9, 0.3, 0.1], [5.1, 0.2, 0.2], [6.5, 3.0, 1.0], [2.0, 1.0, 1.0]])
     assert np.allclose(model.density(pts), model.plume(pts))
     assert np.all(model.plume(pts) > 0.0)            # no plate shadow behind x = 5
+
+
+def test_autostop_block_copied_to_every_case(generated):
+    cases = sorted(p for p in generated.iterdir() if p.is_dir())
+    assert len(cases) == 28
+    for case in cases:
+        block = _raw(case)["autostop"]
+        assert block["precision"] == 0.005
+        assert block["min_sampling_plate_transits"] == 3.0
+        assert block["enabled"] is True
