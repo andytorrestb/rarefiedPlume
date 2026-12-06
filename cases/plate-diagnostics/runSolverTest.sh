@@ -14,6 +14,7 @@
 #     msub -v TEST=overhead,CASES=Kn100_zD25 runSolverTest.sh    # cost of the sampling
 #     msub -v TEST=verify-near,CASES=Kn100_free runSolverTest.sh # the parcel skip is exact
 #     msub -v TEST=fit,CASES=Kn100_free runSolverTest.sh         # R = 1000 m is refused
+#     msub -v TEST=autostop,CASES=Kn100_zD25 runSolverTest.sh    # both legs auto-stop
 #
 # Variables: CASES (default "Kn100_zD25 Kn100_free"), TEST (diag-check tests joined
 # by "+": msub -v splits its argument on commas), TRANSITS (default 2 = the whole
@@ -25,6 +26,10 @@
 # TEST=restart instead runs the restart sequence (plan Task 7): to 1 transit on 12
 # ranks; on to 1.5 on 8 ranks (Allrun's re-split path: reconstruct, decompose); on to
 # 2 (a plain restart); then diag-check restart, identity and wall-identity-raw.
+# TEST=autostop runs Allrun uncapped on a cleaned copy (Tests/<case>_autostop) with
+# caps raised to 4 + 3 domain transits and short auto-stop minimums (0.5 plate
+# transits each, a check every minute), then
+# autostop status, finished and Allpost; it fails unless both legs auto-stopped.
 # Exits non-zero on the first failure.
 if [ -z "${PBS_O_WORKDIR:-}" ]; then
     printf 'FAILED: PBS_O_WORKDIR is not set. Submit with msub from cases/plate-diagnostics\n' >&2
@@ -120,6 +125,42 @@ verify_near() {   # verify_near <case>: no skipped parcel would have crossed
     )
 }
 
+autostop_run() {   # autostop_run <case>: both legs end on auto-stop, the run finishes
+    local dir=Tests/${1}_autostop
+    [ -d "Tests/$1/constant/polyMesh" ] || ( cd "Tests/$1" && ./Allmesh > log.Allmesh.test 2>&1 ) \
+        || { tail -30 "Tests/$1/log.Allmesh.test" >&2; return 1; }
+    rm -rf "$dir" && cp -r "Tests/$1" "$dir" || return 1
+    (
+        cd "$dir" || exit 1
+        ./Allclean > /dev/null || exit 1
+        rm -rf postProcessing processor* output.log error.log log.uniGasFoam autostop.log log.autostop \
+            .autostop-* NO_AUTOSTOP
+        python - <<'PY' || exit 1
+import yaml
+from pathlib import Path
+p = Path("case.yaml")
+raw = yaml.safe_load(p.read_text())
+# caps well past the settling (~3 plate transits at Kn100), so a stop is a verdict
+raw["dsmc"].update(transient_domain_transits=4.0, sampling_domain_transits=3.0)
+raw.setdefault("autostop", {}).update(enabled=True, min_startup_plate_transits=0.5,
+                                       settled_window_plate_transits=0.5,
+                                       min_sampling_plate_transits=0.5, check_minutes=1)
+p.write_text(yaml.safe_dump(raw, sort_keys=False))
+PY
+        python -m plumetools.plateugf setup . > log.setup.test 2>&1 || exit 1
+        printf '>>> Allrun (uncapped) on 12 ranks, auto-stop on\n'
+        REBALANCE_HOURS=0 ./Allrun -np 12 >> output.log 2>> error.log || { tail -20 error.log >&2; exit 1; }
+        grep -E "autostop" output.log | tail -6
+        python -m plumetools.plateugf autostop status . || exit 1
+        python -m plumetools.plateugf finished . || { echo "not finished" >&2; exit 1; }
+        n=$(grep -c "leg=" autostop.log 2>/dev/null || true)
+        grep -q "leg=startup" autostop.log && grep -q "leg=sampling" autostop.log \
+            || { echo "autostop: $n decision(s); expected startup and sampling" >&2; exit 1; }
+        ./Allpost > log.Allpost.test 2>&1 || { tail -20 log.Allpost.test >&2; exit 1; }
+        echo "PASS  autostop                 both legs auto-stopped; finished; Allpost done"
+    )
+}
+
 fit() {   # fit <case>: a sphere that does not fit stops the run at start-up
     local dir=Tests/${1}_fit
     rm -rf "$dir" && cp -r "Tests/$1" "$dir" || return 1
@@ -148,6 +189,13 @@ for case in $CASES; do
     if [ "$TEST" = verify-near ]; then
         printf '\n### %s (verify-near)\n' "$case"
         verify_near "$case" || fail "$case: verify-near"
+        [ "$STATUS" -eq 0 ] || break
+        continue
+    fi
+    if [ "$TEST" = autostop ]; then
+        printf '\n### %s (autostop)\n' "$case"
+        [ -d "Tests/$case" ] || { fail "no Tests/$case: run python generate_cases.py --smoke"; break; }
+        autostop_run "$case" || fail "$case: autostop"
         [ "$STATUS" -eq 0 ] || break
         continue
     fi
