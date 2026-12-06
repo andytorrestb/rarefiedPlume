@@ -66,6 +66,7 @@ remove 0 processor* postProcessing results case-summary.json
 remove log.dsmcFoam log.dsmcInitialise log.decomposePar log.reconstructPar
 remove log.writeCellCentres log.writeCellVolumes
 remove system/decomposeParDict.Allrun
+remove autostop.log log.autostop .autostop-state.json .autostop-startup* .autostop-sampling*
 
 if [ "$MESH" -eq 1 ]; then
     remove constant/polyMesh constant/dsmcProperties

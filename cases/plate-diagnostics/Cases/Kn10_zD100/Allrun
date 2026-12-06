@@ -350,6 +350,7 @@ autostop_apply() {
     out=$($PYTHON -m plumetools.plateugf autostop apply . 2>&1) || die "autostop: $out"
     case "$out" in
         *"nothing to apply"*) ;;
+        *stop_write_incomplete*) echo "    $out (the leg runs on)" ;;
         *) echo "    $out"; AUTOSTOPPED=1 ;;
     esac
 }
