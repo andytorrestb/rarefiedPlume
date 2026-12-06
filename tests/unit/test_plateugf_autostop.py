@@ -8,6 +8,8 @@ so a plate transit is 1000 steps.
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -170,3 +172,201 @@ def test_load_config_defaults_and_off_switch(tmp_path):
     assert cfg.precision == 0.01 and cfg.min_sampling_plate_transits == 4.0 and cfg.consecutive == 2
     (case / "NO_AUTOSTOP").touch()
     assert not autostop.load_config(case).enabled
+
+
+# ---- replay (Task 5) -------------------------------------------------------------
+def test_replay_on_synthetic_matches_verdicts():
+    n = _transits(10)
+    t = DT * np.arange(1, n + 1)
+    s = {"Fx": _series(1.0 + np.exp(-t / 2e-4) + _noise(n, 0.05))}
+    r = autostop.replay_series(s, t_plate=T_PLATE, cfg=DEFAULTS, every_steps=100)
+    assert r["t_startup_stop"] >= r["full_settle_t"]["Fx"]
+    assert r["t_startup_stop"] >= 2 * T_PLATE
+    assert r["t_sampling_stop"] >= r["t_startup_stop"] + 3 * T_PLATE
+    assert abs(r["mean_vs_full"]["Fx"]) <= 0.005
+    assert r["plate_transits_saved"] == pytest.approx((t[-1] - r["t_sampling_stop"]) / T_PLATE)
+
+
+def test_replay_needs_consecutive_passes():
+    n = _transits(10)
+    t = DT * np.arange(1, n + 1)
+    s = {"Fx": _series(1.0 + np.exp(-t / 2e-4) + _noise(n, 0.05))}
+    one = autostop.replay_series(s, T_PLATE, autostop.Config(**{**DEFAULTS.__dict__, "consecutive": 1}), 100)
+    two = autostop.replay_series(s, T_PLATE, DEFAULTS, 100)
+    assert two["t_startup_stop"] > one["t_startup_stop"]
+
+
+def test_replay_reports_no_stop_on_drift():
+    n = _transits(6)
+    t = DT * np.arange(1, n + 1)
+    s = {"Fx": _series(1.0 + 50.0 * t + _noise(n, 0.01))}
+    r = autostop.replay_series(s, T_PLATE, DEFAULTS, 100)
+    assert r["t_startup_stop"] is None and r["t_sampling_stop"] is None
+    assert r["plate_transits_saved"] == 0.0
+
+
+def test_wall_seconds_sums_solver_segments(tmp_path):
+    (tmp_path / "log.uniGasFoam").write_text(
+        "ClockTime = 1 s\nExecutionTime = 1 s  ClockTime = 100 s\n"
+        "// ===== Allrun: leg sampling =====\nClockTime = 2 s\nExecutionTime = 3 s  ClockTime = 50 s\n")
+    assert autostop.wall_seconds(tmp_path) == 150.0
+
+
+# ---- check / apply on a case (Task 2) ---------------------------------------------
+import json  # noqa: E402
+import shutil  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from plumetools.plateugf import diagio, workflow  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+DIAG_CASES = ROOT / "cases" / "plate-diagnostics" / "Cases"
+FOOTER = "\n// " + "*" * 73 + " //\n"
+STEP = 1e-5
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    """Kn100_zD25 with its generated dictionaries (as ./Allmesh --dict-only)."""
+    from plumetools.cai2012ugf.settings import load_settings
+    from plumetools.nozzleplume import workflow as npworkflow
+    from plumetools.plateugf import dictionaries
+    d = tmp_path_factory.mktemp("gen") / "Kn100_zD25"
+    d.mkdir()
+    for name in ("case.yaml", "unigas.yaml"):
+        shutil.copy(DIAG_CASES / "Kn100_zD25" / name, d / name)
+    dictionaries.write_case_dictionaries(npworkflow.load(d), load_settings(d))
+    return d
+
+
+def _write_history(case, n, settled=True):
+    seg = case / "postProcessing" / "plateDiagnostics" / "0"
+    seg.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(11)
+    t = STEP * np.arange(1, n + 1)
+    lines = ["# plateDiagnostics history v2", "# wallPatch plate",
+             "# columns " + " ".join(diagio.HISTORY_COLUMNS_V2), "# kinds -", "# units -"]
+    for i in range(n):
+        row = dict.fromkeys(diagio.HISTORY_COLUMNS_V2, 0.0)
+        level = 1.0 if settled else 1.0 + 30.0 * t[i]
+        row.update(step=i + 1, t=t[i], dt=STEP, mInj=1e-9, nParcels=1e5)
+        for name in ("Fx", "ShearAbsUp", "Q", "MHalfY"):
+            row[name] = level + rng.normal(0.0, 0.002)
+        lines.append(" ".join(f"{row[c]:.10g}" for c in diagio.HISTORY_COLUMNS_V2))
+    (seg / "history.dat").write_text("\n".join(lines) + "\n")
+    return t
+
+
+def _complete_time(case, value, complete=True):
+    """A time directory as scan() sees it: uniform/time and one field, the field
+    cut off before its end divider when not ``complete``."""
+    d = case / f"{value:g}"
+    (d / "uniform").mkdir(parents=True, exist_ok=True)
+    (d / "uniform" / "time").write_text("FoamFile {}\nvalue " + str(value) + ";\n" + FOOTER)
+    (d / "rhoN_Ar").write_text("FoamFile {}\ninternalField uniform 1;\n" + (FOOTER if complete else ""))
+
+
+@pytest.fixture
+def case(generated, tmp_path):
+    d = tmp_path / "Kn100_zD25"
+    shutil.copytree(generated, d)
+    return d
+
+
+def test_plate_transit_is_standoff_over_exit_speed(case):
+    from plumetools.plateugf.diagnostics import _exit
+    assert autostop.plate_transit_s(case) == pytest.approx(5.0 / _exit(case)["speed"])
+
+
+def test_check_needs_two_consecutive_passes(case):
+    t_plate = autostop.plate_transit_s(case)
+    _write_history(case, int(4 * t_plate / STEP))
+    assert autostop.check_case(case, "startup").ok is False
+    assert autostop.check_case(case, "startup").ok is True
+    marker = json.loads((case / ".autostop-startup").read_text())
+    assert marker["leg"] == "startup" and marker["t"] == pytest.approx(int(4 * t_plate / STEP) * STEP)
+
+
+def test_failing_check_resets_count(case):
+    t_plate = autostop.plate_transit_s(case)
+    t = _write_history(case, int(4 * t_plate / STEP))
+    assert not autostop.check_case(case, "startup").ok
+    assert not autostop.check_case(case, "startup", now=1.0 * t_plate).ok    # before the minimum
+    assert not autostop.check_case(case, "startup").ok
+    assert not (case / ".autostop-startup").exists()
+
+
+def test_apply_startup_rewrites_window(case):
+    avg, end = workflow.run_window(case)
+    _complete_time(case, 0.03)
+    (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.03, "reason": "r"}))
+    assert autostop.apply_case(case)
+    assert workflow.run_window(case) == pytest.approx((0.03, 0.03 + (end - avg)))
+    text = (case / "system" / "fieldPropertiesDict").read_text()
+    first = re.search(r"resetAtOutputUntilTime\s+([^;]+);", text).group(1)
+    assert float(first) == pytest.approx(0.03)
+    assert text.count("resetAtOutputUntilTime") == 2
+    assert "leg=startup" in (case / "autostop.log").read_text()
+    assert not list((case / "system").glob("*.autostop"))
+
+
+def test_apply_sampling_makes_finished(case):
+    _complete_time(case, 0.03)
+    (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.03}))
+    autostop.apply_case(case)
+    _complete_time(case, 0.05)
+    assert not workflow.finished(case)
+    (case / ".autostop-sampling").write_text(json.dumps({"leg": "sampling", "t": 0.05}))
+    autostop.apply_case(case)
+    assert workflow.finished(case)
+    assert "leg=sampling" in (case / "autostop.log").read_text()
+
+
+def test_apply_is_idempotent(case):
+    _complete_time(case, 0.03)
+    (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.03}))
+    autostop.apply_case(case)
+    before = {p: p.read_bytes() for p in (case / "system").iterdir()}
+    assert autostop.apply_case(case) is None
+    assert {p: p.read_bytes() for p in (case / "system").iterdir()} == before
+
+
+def test_apply_uses_newest_complete_time(case):
+    _complete_time(case, 0.03)
+    _complete_time(case, 0.04, complete=False)
+    (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.04}))
+    autostop.apply_case(case)
+    assert workflow.run_window(case)[0] == pytest.approx(0.03)
+
+
+def test_apply_refuses_stop_at_time_zero(case):
+    (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.0}))
+    with pytest.raises(autostop.AutostopError):
+        autostop.apply_case(case)
+    assert (case / ".autostop-startup").exists()
+
+
+def test_cli_exit_codes(case):
+    t_plate = autostop.plate_transit_s(case)
+    _write_history(case, int(4 * t_plate / STEP))
+    assert autostop.main(["check", str(case), "--leg", "startup"]) == 1
+    assert autostop.main(["check", str(case), "--leg", "startup"]) == 0
+    _complete_time(case, 0.02)
+    assert autostop.main(["apply", str(case)]) == 0
+    assert autostop.main(["status", str(case)]) == 0
+    assert workflow.main(["autostop", "status", str(case)]) == 0
+
+
+def test_cli_check_without_history_cannot_decide(case):
+    assert autostop.main(["check", str(case), "--leg", "startup"]) == 2
+
+
+def test_replay_respects_the_leg_caps():
+    n = _transits(10)
+    t = DT * np.arange(1, n + 1)
+    s = {"Fx": _series(1.0 + 50.0 * t + _noise(n, 0.01))}          # never settles
+    r = autostop.replay_series(s, T_PLATE, DEFAULTS, 100, caps=(4 * T_PLATE, 8 * T_PLATE))
+    assert r["t_startup_stop"] == pytest.approx(4 * T_PLATE, abs=100 * DT)   # the old startup end
+    assert r["startup_by"] == "cap"
+    assert r["t_sampling_stop"] <= 8 * T_PLATE + 100 * DT                     # the old end, at worst
+    assert r["plate_transits_saved"] == pytest.approx((t[-1] - r["t_sampling_stop"]) / T_PLATE)

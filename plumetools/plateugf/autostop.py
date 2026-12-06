@@ -27,7 +27,10 @@ Times are in plate transits (stand-off / exit speed, :func:`plate_transit_s`).
 """
 from __future__ import annotations
 
+import json
 import math
+import os
+import re
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import NamedTuple
@@ -197,3 +200,278 @@ def sampling_verdict(series: dict[str, Series], t_s: float, now: float, t_plate:
         elif rel > cfg.precision:
             problems.append(f"{name}: 2 SEM / mean = {rel:.3g} > {cfg.precision:g}")
     return Verdict(not problems, _join(problems) or "every series precise", numbers)
+
+
+# --------------------------------------------------------------------------- #
+# replay on a recorded history
+# --------------------------------------------------------------------------- #
+
+def replay_series(series: dict[str, Series], t_plate: float, cfg: Config, every_steps: int,
+                  caps: tuple[float, float] | None = None) -> dict:
+    """Where the auto-stop would have stopped this history, checking every
+    ``every_steps`` steps with the consecutive-pass rule; the sampled mean over
+    (startup stop, sampling stop] against the full run's steady mean.
+    ``caps``: the run's (average_start_s, end_time_s): startup ends at the
+    first at the latest, and sampling lasts at most their difference, as in a
+    real run (``startup_by`` / ``sampling_by``: ``verdict`` or ``cap``)."""
+    first = next(iter(series.values()))
+    t_all = first.t
+    t_start = t_stop = None
+    start_by = stop_by = None
+    passes = 0
+    for i in range(every_steps, t_all.size + 1, every_steps):
+        now = float(t_all[i - 1])
+        if t_start is None and caps and now >= caps[0]:
+            t_start, start_by, passes = caps[0], "cap", 0
+        if t_start is not None and caps and now >= t_start + (caps[1] - caps[0]):
+            t_stop, stop_by = t_start + (caps[1] - caps[0]), "cap"
+            break
+        if t_start is None:
+            v = startup_verdict(series, now, t_plate, cfg)
+        else:
+            v = sampling_verdict(series, t_start, now, t_plate, cfg)
+        passes = passes + 1 if v.ok else 0
+        if passes >= cfg.consecutive:
+            passes = 0
+            if t_start is None:
+                t_start, start_by = now, "verdict"
+            else:
+                t_stop, stop_by = now, "verdict"
+                break
+    full_settle, mean_vs_full = {}, {}
+    for name, s in series.items():
+        st = diagstats.steady(s.t, s.dt, s.y)
+        full_settle[name] = float(st["settle_t"])
+        if t_start is not None and t_stop is not None:
+            w = _upto(s, t_stop, after=t_start)
+            sampled = float((w.dt * w.y).sum() / w.dt.sum())
+            mean_vs_full[name] = (sampled - st["mean"]) / max(abs(st["mean"]), s.floor, 1e-300)
+    t_end = float(t_all[-1]) if t_all.size else 0.0
+    return {"t_startup_stop": t_start, "t_sampling_stop": t_stop, "t_end": t_end,
+            "startup_by": start_by, "sampling_by": stop_by,
+            "t_plate": t_plate, "full_settle_t": full_settle, "mean_vs_full": mean_vs_full,
+            "plate_transits_saved": (t_end - t_stop) / t_plate if t_stop is not None else 0.0}
+
+
+def wall_seconds(case_dir: Path) -> float:
+    """The solver's wall clock over every segment of ``log.uniGasFoam`` (its
+    ClockTime restarts with each solver run)."""
+    total, last = 0.0, 0.0
+    for match in re.finditer(r"ClockTime = ([0-9.eE+-]+) s",
+                             (Path(case_dir) / "log.uniGasFoam").read_text(errors="replace")):
+        value = float(match.group(1))
+        if value < last:
+            total += last
+        last = value
+    return total + last
+
+
+def replay(case_dir: Path, every_steps: int | None = None, minutes: float | None = None) -> dict:
+    """:func:`replay_series` on a case's recorded history; ``every_steps``
+    defaults to the steps of ``minutes`` (default ``check_minutes``) of the
+    recorded run's wall clock."""
+    case_dir = Path(case_dir)
+    cfg = load_config(case_dir)
+    history = diagio.read_history(case_dir)
+    if every_steps is None:
+        per_s = len(history) / max(wall_seconds(case_dir), 1e-9)
+        every_steps = max(1, int(per_s * 60.0 * (minutes or cfg.check_minutes)))
+    from plumetools.plateugf.workflow import run_window
+    try:
+        caps = run_window(case_dir)
+    except Exception:                            # no controlDicts here: uncapped
+        caps = None
+    result = replay_series(monitored(history, case_dir), plate_transit_s(case_dir), cfg,
+                           every_steps, caps=caps)
+    result.update(case=case_dir.name, every_steps=every_steps)
+    return result
+
+
+# --------------------------------------------------------------------------- #
+# the case: check (the watcher's question) and apply (Allrun, after the solver)
+# --------------------------------------------------------------------------- #
+
+STATE = ".autostop-state.json"
+LOG = "autostop.log"
+LEGS = ("startup", "sampling")
+
+
+class AutostopError(RuntimeError):
+    """The case cannot be decided on or rewritten as it is."""
+
+
+def _json_default(value):
+    if isinstance(value, (np.floating, np.integer)):
+        value = value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return str(value)
+
+
+def _clean(value):
+    if isinstance(value, dict):
+        return {k: _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    if isinstance(value, (np.floating, np.integer)):
+        value = value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".autostop")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def check_case(case_dir: Path, leg: str, now: float | None = None) -> Verdict:
+    """The verdict of ``leg`` at ``now`` (default: the newest history row),
+    counting consecutive passes in ``.autostop-state.json``; ``ok`` only once
+    they reach ``consecutive``, and then ``.autostop-<leg>`` records the stop."""
+    from plumetools.plateugf.workflow import run_window
+    if leg not in LEGS:
+        raise AutostopError(f"leg must be one of {LEGS}, got {leg!r}")
+    case_dir = Path(case_dir)
+    cfg = load_config(case_dir)
+    if not cfg.enabled:
+        return Verdict(False, "auto-stop disabled", {})
+    try:
+        history = diagio.read_history(case_dir)
+    except Exception as exc:                       # no postProcessing yet, a header being written
+        raise AutostopError(f"no usable history: {exc}") from exc
+    if not len(history):
+        raise AutostopError("the history has no rows yet")
+    series = monitored(history, case_dir)
+    t_plate = plate_transit_s(case_dir)
+    now = float(history["t"].iloc[-1]) if now is None else float(now)
+    if leg == "startup":
+        verdict = startup_verdict(series, now, t_plate, cfg)
+    else:
+        verdict = sampling_verdict(series, run_window(case_dir)[0], now, t_plate, cfg)
+    state_path = case_dir / STATE
+    try:
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    except ValueError:
+        state = {}
+    passes = int(state.get("passes", 0)) if state.get("leg") == leg else 0
+    passes = passes + 1 if verdict.ok else 0
+    _write_atomic(state_path, json.dumps({"leg": leg, "passes": passes, "t": now}))
+    if verdict.ok and passes < cfg.consecutive:
+        return Verdict(False, f"pass {passes} of {cfg.consecutive}: {verdict.reason}", verdict.numbers)
+    if verdict.ok:
+        _write_atomic(case_dir / f".autostop-{leg}", json.dumps(
+            {"leg": leg, "t": now, "t_plate": t_plate, "reason": verdict.reason,
+             "numbers": _clean(verdict.numbers)}, default=_json_default))
+    return verdict
+
+
+_END_TIME = re.compile(r"^(\s*endTime\s+)([^;]+)(;)", re.M)
+_RESET_UNTIL = re.compile(r"(resetAtOutputUntilTime\s+)([^;]+)(;)")
+
+
+def _set_first(path: Path, pattern: re.Pattern, value: float) -> None:
+    text = path.read_text(encoding="utf-8")
+    new, n = pattern.subn(lambda m: f"{m.group(1)}{value:.12g}{m.group(3)}", text, count=1)
+    if n != 1:
+        raise AutostopError(f"{path}: no {pattern.pattern!r} to rewrite")
+    _write_atomic(path, new)
+
+
+def _log(case_dir: Path, **items) -> str:
+    from datetime import datetime, timezone
+    line = " ".join([datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")]
+                    + [f"{k}={v}" for k, v in items.items()])
+    with open(Path(case_dir) / LOG, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    return line
+
+
+def apply_case(case_dir: Path) -> str | None:
+    """After the solver: carry out a recorded stop (``.autostop-<leg>``) on the
+    leg controlDicts and the averaging start, at the newest complete time; the
+    marker is then renamed ``.applied``. ``None`` when there is nothing to do."""
+    from plumetools.foamio.checkpoints import scan
+    from plumetools.plateugf.workflow import run_window
+    case_dir = Path(case_dir)
+    system = case_dir / "system"
+    for leg in LEGS:
+        marker = case_dir / f".autostop-{leg}"
+        if not marker.exists():
+            continue
+        try:
+            decision = json.loads(marker.read_text())
+        except ValueError:
+            decision = {}
+        latest = scan(case_dir).latest
+        t = float(latest[0]) if latest else 0.0
+        avg, end = run_window(case_dir)
+        reason = str(decision.get("reason", "")).replace(" ", "_")[:200]
+        if leg == "startup":
+            if t <= 0.0:
+                raise AutostopError(f"startup stop requested but the newest complete time is {t:g}")
+            if t >= avg * (1.0 - 1e-9):
+                line = _log(case_dir, leg=leg, t=f"{t:.12g}", action="none_reached_cap", reason=reason)
+            else:
+                new_end = t + (end - avg)
+                _set_first(system / "controlDict.startup", _END_TIME, t)
+                _set_first(system / "controlDict.sampling", _END_TIME, new_end)
+                _set_first(system / "fieldPropertiesDict", _RESET_UNTIL, t)
+                line = _log(case_dir, leg=leg, t=f"{t:.12g}", old_average_start=f"{avg:.12g}",
+                            new_end=f"{new_end:.12g}", old_end=f"{end:.12g}", reason=reason)
+        else:
+            if t <= avg * (1.0 + 1e-9):
+                raise AutostopError(f"sampling stop requested but the newest complete time {t:g} "
+                                    f"is not after the averaging start {avg:g}")
+            if t >= end * (1.0 - 1e-9):
+                line = _log(case_dir, leg=leg, t=f"{t:.12g}", action="none_reached_cap", reason=reason)
+            else:
+                _set_first(system / "controlDict.sampling", _END_TIME, t)
+                line = _log(case_dir, leg=leg, t=f"{t:.12g}", old_end=f"{end:.12g}", reason=reason)
+        os.replace(marker, marker.with_name(marker.name + ".applied"))
+        (case_dir / STATE).unlink(missing_ok=True)
+        return line
+    return None
+
+
+def main(argv=None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(prog="python -m plumetools.plateugf autostop",
+                                     description="Auto-stop of a plate-diagnostics run.")
+    steps = parser.add_subparsers(dest="step", required=True)
+    check = steps.add_parser("check", help="exit 0: stop the leg now; 1: carry on; 2: cannot decide")
+    check.add_argument("case_dir", type=Path)
+    check.add_argument("--leg", choices=LEGS, required=True)
+    apply = steps.add_parser("apply", help="carry out a recorded stop (exit 2: refused)")
+    apply.add_argument("case_dir", type=Path)
+    status = steps.add_parser("status", help="print autostop.log")
+    status.add_argument("case_dir", type=Path)
+    rep = steps.add_parser("replay", help="where the auto-stop would have stopped a recorded run")
+    rep.add_argument("case_dir", type=Path, nargs="+")
+    rep.add_argument("--every-steps", type=int)
+    rep.add_argument("--minutes", type=float)
+    args = parser.parse_args(argv)
+    if args.step == "check":
+        try:
+            verdict = check_case(args.case_dir, args.leg)
+        except AutostopError as exc:
+            print(f"autostop: cannot decide: {exc}")
+            return 2
+        print(f"autostop {args.leg}: {'STOP' if verdict.ok else 'continue'}: {verdict.reason}")
+        return 0 if verdict.ok else 1
+    if args.step == "apply":
+        try:
+            line = apply_case(args.case_dir)
+        except AutostopError as exc:
+            print(f"autostop: refused: {exc}")
+            return 2
+        print(f"autostop: {line}" if line else "autostop: nothing to apply")
+        return 0
+    if args.step == "status":
+        log = Path(args.case_dir) / LOG
+        print(log.read_text() if log.exists() else "autostop: no decisions yet", end="")
+        return 0
+    for case in args.case_dir:
+        print(json.dumps(_clean(replay(case, args.every_steps, args.minutes)), default=_json_default))
+    return 0

@@ -390,6 +390,10 @@ def diagnostics_compare(free_dir: Path, plate_dir: Path, out: Path | None,
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["autostop"]:   # its own subcommands (check, apply, status, replay)
+        from plumetools.plateugf import autostop
+        return autostop.main(argv[1:])
     args = build_parser().parse_args(argv)
 
     if args.step == "diagnostics" and args.diag_step == "family":
