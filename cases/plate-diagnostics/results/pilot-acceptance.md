@@ -173,3 +173,33 @@ In plate cases the cell-averaged velocities and T mix outgoing and reflected gas
 both are present (T up to 8 × Cai is that mixture, not heating); the angular tally and
 the first-hit numbers count molecules and do not have that limitation.
 
+
+## Loads vs time (steady state)
+
+Figures `diagnostics/<Kn>/loads-vs-time.png` and `diagnostics/family/loads-time-family.png`
+(compare job 87880, 2026-12-05). Plate run, from the per-step `history.dat`;
+t_transit = stand-off / exit speed = 7.07 ms; runs end at 89.6 ms = 12.7 transits; the
+startup leg (field averaging off) ends at 59.7 ms = 8.4 transits.
+
+`settle_t`: MSER-5 settling time (unchanged method). `converged_t`: the first block end
+after which the running mean (from `settle_t`) stays within 2 SEM of the steady mean.
+
+| Kn_e | load | settle_t [transits] | converged_t [transits] | SEM / mean |
+|---|---|---|---|---|
+| 100 | Fx | 2.5 | 4.9 | 1.9e-4 |
+| 100 | ∫\|τ\|dA (up) | 2.8 | 8.4 | 3.4e-4 |
+| 100 | Q | 1.8 | 8.2 | 2.3e-4 |
+| 100 | M_half,y | 3.5 | 6.6 | 3.1e-4 |
+| 0.01 | Fx | 5.8 | 7.3 | 3.6e-4 |
+| 0.01 | ∫\|τ\|dA (up) | 5.8 | 7.8 | 4.2e-4 |
+| 0.01 | Q | 5.3 | 8.0 | 5.4e-4 |
+| 0.01 | M_half,y | 6.2 | 10.2 | 6.7e-4 |
+
+- Every load settles before the startup leg ends (8.4 transits), so the averaged fields
+  start on a steady plate. Kn_e = 0.01 needs about twice the transits of Kn_e = 100
+  (5–6 against 2–3.5): its loads approach slowly, and Q overshoots by ~17 % at
+  1.3 transits before decaying.
+- All running means are within 2 SEM (≤ 0.13 %) of their final values by 10.2 transits.
+  The latest, M_half,y at Kn_e = 0.01, leaves 2.5 transits of margin before the end of
+  the run. For the remade cases, the current 12.7 transits are enough at these two Kn; a
+  case where `converged_t` falls in the last ~2 transits needs a longer run.

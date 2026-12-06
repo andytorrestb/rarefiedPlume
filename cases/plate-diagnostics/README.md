@@ -90,7 +90,8 @@ The free twin's window starts at its sampling leg's start.
 | `capture.csv` | arrival fractions: Cai, free twin at x = H (forward, net), plate incident (repeat impacts counted); ratios |
 | `heat_budget.csv` | upstream face: ṁ_inc, Q, e = Q/ṁ_inc, against Cai's; ln Q/Q_C = ln ṁ/ṁ_C + ln e/e_C |
 | `spanwise.csv` | cumulative normal-force fraction vs y and z, sim and Cai |
-| `history_binned.csv` | each load's history in block-width time bins |
+| `history_binned.csv` | each load's history in block-width time bins; `running_mean`: the Δt-weighted mean of the steps after that load's settling time, up to the bin's end (its last value is `summary.json`'s steady mean) |
+| `loads-vs-time.png/.pdf` | plate run, Fx, ∫\|τ\|dA (upstream), Q, M_half,y against t (top axis t/t_transit): block means, running mean, startup shaded, settling time, steady mean ± 2 SEM, Cai where defined; right, \|running/steady − 1\| with the 2 SEM/\|mean\| level and `converged_t`. `summary.json` `loads.<load>.converged_t`: the first block end after which the running mean stays within 2 SEM of the steady mean; `window.t_transit` = stand-off / exit speed. A `converged_t` near the end of the run means the run is too short to show a plateau: the running mean meets the final mean at the end by construction |
 | `sphere_profiles.csv` | the averaged fields (n, U_r, T, Ma, Kn) on each sphere against θ, in the y-plane (z = 0) and z-plane (y = 0), free twin and plate case, with Cai's n, U_r, T, Ma |
 | `angular-vs-radius.png/.pdf`, `spanwise-cumulative.png/.pdf`, `plate-budget.png/.pdf` | the three flux and load figures |
 | `geometry-density.png/.pdf` | where the spheres are: n/n₀ on the two symmetry planes with the sphere arcs, the plate (plate case), the virtual plate (free twin, dashed) and the exit (red) |
@@ -109,6 +110,7 @@ Across the compared cases, `runCompare.sh` then writes
 |---|---|
 | `sphere-family.png/.pdf` | against θ on each sphere: n, U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, and the outward mass flux per steradian over Cai's; one colour per Kn, plate solid, free dashed |
 | `ray-family.png/.pdf` | the ray profiles of every Kn over Cai's (α as a difference), y-plane; cases compared before the rays are left out |
+| `loads-time-family.png/.pdf` | every Kn's plate loads over their steady means against t/t_transit (block means thin, running means thick, settling time as a dot): how many transits each Kn needs; cases compared before loads-vs-time are left out |
 | `sphere_family.csv` | per Kn and radius: `rms_ln_free` (Cai-mass-flux-weighted RMS of ln(n_free/n_Cai): collisions), `theta10` (smallest θ with n_plate/n_free > 1.1: reach of the plate), `backflow` (inward/outward mass flow, plate case), `ur_axis_ratio` (U_r plate/free on the axis), `theta50_*`/`theta90_*` (angles holding 50/90 % of the outward mass flow; free, plate, Cai), `alpha_free` (Cai-flux-weighted mean α_free − α_Cai) |
 
 The sphere velocities are split into U_r (outward from the exit centre),

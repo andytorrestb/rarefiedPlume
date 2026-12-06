@@ -11,7 +11,8 @@
       "ShearAbsUp": 0.04123020472693638,
       "Q": 0.03764496953328973,
       "MHalfY": 0.043919131122171357
-    }
+    },
+    "t_transit": 0.007072606671263481
   },
   "loads": {
     "Fx": {
@@ -20,7 +21,8 @@
       "settle_t": 0.04123020472693638,
       "n_batches": 20,
       "sensitivity": 0.0,
-      "flags": []
+      "flags": [],
+      "converged_t": 0.05139618
     },
     "ShearAbsUp": {
       "mean": 0.7121804716915139,
@@ -28,7 +30,8 @@
       "settle_t": 0.04123020472693638,
       "n_batches": 20,
       "sensitivity": 0.020176929329458693,
-      "flags": []
+      "flags": [],
+      "converged_t": 0.05498196
     },
     "Q": {
       "mean": 207.06892903251457,
@@ -36,7 +39,8 @@
       "settle_t": 0.03764496953328973,
       "n_batches": 20,
       "sensitivity": 0.03661445751144354,
-      "flags": []
+      "flags": [],
+      "converged_t": 0.056476035
     },
     "MHalfY": {
       "mean": 0.8837514942463813,
@@ -44,7 +48,8 @@
       "settle_t": 0.043919131122171357,
       "n_batches": 20,
       "sensitivity": 0.2884763163316906,
-      "flags": []
+      "flags": [],
+      "converged_t": 0.07231323
     }
   },
   "angular": {

@@ -753,7 +753,8 @@ def loads_vs_time(binned: pd.DataFrame, summary: dict, out: Path) -> Path:
         t = d["t_end"].to_numpy(float)
         if _finite(t_start) and t_start > 0:
             for a in (ax, cx):
-                a.axvspan(0.0, t_start, color="0.92", lw=0, label="startup" if a is ax else None)
+                a.axvspan(0.0, t_start, facecolor="0.9", edgecolor="0.75", lw=0.5,
+                          label="startup leg" if a is ax else None)
         ax.plot(t, d["mean"], color=PLATE, lw=0.6, alpha=0.6, label="block mean")
         ax.plot(t, d["running_mean"], color=PLATE, lw=1.8, label="running mean (from settling)")
         if _finite(settle):
@@ -805,7 +806,7 @@ def loads_time_family(cases: dict, out: Path) -> Path | None:
     there is no case."""
     if not cases:
         return None
-    from plumetools.cai2012ugf.familyplots import kn_colour, kn_text
+    from plumetools.cai2012ugf.familyplots import KN_LABEL, kn_colour, kn_text
     fig, axes = plt.subplots(len(LOAD_ROWS), 1, figsize=(7.5, 2.2 * len(LOAD_ROWS)), sharex=True,
                              squeeze=False)
     for ax, (load, (label, _)) in zip(axes[:, 0], LOAD_ROWS.items()):
@@ -829,7 +830,7 @@ def loads_time_family(cases: dict, out: Path) -> Path | None:
     handles += [Line2D([], [], color="0.4", lw=0.6, label="block mean"),
                 Line2D([], [], color="0.4", lw=1.8, label="running mean (from settling)"),
                 Line2D([], [], color="0.4", marker="o", ls="", mec="k", label="settling time")]
-    axes[0, 0].legend(handles=handles, fontsize=7, loc="lower right")
+    axes[0, 0].legend(handles=handles, fontsize=7, loc="lower right", title=KN_LABEL, title_fontsize=7)
     fig.suptitle("Plate loads over their steady means: how many transits to settle")
     fig.tight_layout()
     return _save(fig, out)
