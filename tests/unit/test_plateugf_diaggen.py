@@ -37,9 +37,13 @@ def _raw(case_dir: Path) -> dict:
     return yaml.safe_load((case_dir / "case.yaml").read_text())
 
 
-def test_generate_pilot_dry_run(study):
+KNS = ["Kn100", "Kn10", "Kn1", "Kn0p1", "Kn0p01", "Kn0p001", "Kn0p0001"]
+
+
+def test_generate_full_matrix_dry_run(study):
     names = [e.name for e in generation.generate(study, dry_run=True, estimate=False)]
-    assert names == ["Kn100_zD25", "Kn0p01_zD25", "Kn100_free", "Kn0p01_free"]
+    assert names == ([f"{kn}_zD{zd}" for kn in KNS for zd in (25, 50, 100)]
+                     + [f"{kn}_free" for kn in KNS])
 
 
 def test_entry_renders_all_keys(generated):

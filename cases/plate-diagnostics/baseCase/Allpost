@@ -8,6 +8,11 @@
 #                       profiles) and the comparison with Cai's collisionless
 #                       plate solution (cai_comparison.*, cai-*.png)
 #   plateugf viz     -> results/slice-{n,U,T}-{y0,z0}.png on the symmetry planes
+#   (a free-plume twin, plate: null, stops after C and V: no plate, no loads;
+#    runCompare.sh reads its fields and postProcessing/plateDiagnostics)
+#   plateugf.family  -> ../../results/family/: the family tables and the
+#                       Collisional Flow Correction Factor tables, refreshed
+#                       with this case in them (production Cases/ tree only)
 #
 #   ./Allpost [--time T]
 set -uo pipefail
@@ -33,9 +38,27 @@ PP=$(foam_tool postProcess) || die "'postProcess' is not on PATH"
 echo "==> postProcess writeCellCentres, writeCellVolumes"
 "$PP" -func writeCellCentres "${POST_TIME[@]}" > log.writeCellCentres 2>&1 || die "writeCellCentres failed"
 "$PP" -func writeCellVolumes "${POST_TIME[@]}" > log.writeCellVolumes 2>&1 || die "writeCellVolumes failed"
+if grep -qE '^plate:[[:space:]]*(null|~)[[:space:]]*(#.*)?$' case.yaml; then
+    echo "==> free-plume twin (plate: null): no plate loads, slices or family tables"
+    echo ""
+    echo "Done: reconstructed; C and V at the newest time (for diagnostics compare)"
+    exit 0
+fi
 echo "==> plate loads and the Cai comparison"
 $PYTHON -m plumetools.plateugf post . "${TIME_ARGS[@]}" || die "plate post-processing failed (above)"
 echo "==> slices on the symmetry planes"
 $PYTHON -m plumetools.plateugf viz . "${TIME_ARGS[@]}" || die "slices failed (above)"
+# Family + correction factors over every post-processed case. Only for the
+# production tree (Smoke/, Prototype/ copies must not enter its tables).
+# Serialised with flock: two post jobs may finish together. A failure is a
+# warning, not a failed post: this case's own results/ is already complete.
+if [ "$(basename "$(dirname "$PWD")")" = Cases ]; then
+    echo "==> family tables and correction factors (-> ../../results/family/)"
+    mkdir -p ../../results
+    LOCK=()
+    have flock && LOCK=(flock -w 3600 ../../results/.family.lock)
+    "${LOCK[@]}" $PYTHON -m plumetools.plateugf.family .. ../../results/family \
+        || echo "    WARNING: family refresh failed (above); rerun: python -m plumetools.plateugf.family"
+fi
 echo ""
 echo "Done: results/"

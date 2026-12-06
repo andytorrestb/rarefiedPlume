@@ -12,12 +12,19 @@ base_case: baseCase
 cases_dir: Cases
 manifest_name: manifest-diagnostics.yaml
 
-# The pilot (spec §1): Kn_e = 100 is the baseline, 0.01 the discrepancy case.
+# The full plate-unigas matrix (the pilot was Kn100 + Kn0p01 at zD25), with the
+# same per-Kn overrides. Run order is runSweep.sh's: Kn descending, then the free
+# twin, zD25, zD50, zD100 (cheapest first).
 kn_cases:
   - {name: Kn100, Kn: 100.0}
+  - {name: Kn10, Kn: 10.0}
+  - {name: Kn1, Kn: 1.0}
+  - {name: Kn0p1, Kn: 0.1}
   - {name: Kn0p01, Kn: 0.01}
+  - {name: Kn0p001, Kn: 0.001, n_subdomains: 384}            # 2 nodes x 192
+  - {name: Kn0p0001, Kn: 0.0001, n_subdomains: 384, mesh_walltime: "120:00:00"}
 
-standoffs_over_D: [25]
+standoffs_over_D: [25, 50, 100]
 margin_behind_plate_m: 1.75
 
 # Plate-free twin of each <Kn>_zD<twin_standoff_over_D> case, named <Kn>_free:

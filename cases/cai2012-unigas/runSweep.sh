@@ -28,6 +28,13 @@
 #   extras (sweep/extra/<name>.job, one line "<dir> <msub args...>") go BEFORE
 #   both families: submitted once when a slot is free, renamed <name>.job.<id>:
 #     echo "$PWD/.. syncResults.sh" > sweep/extra/sync.job
+#   plate-diagnostics (PLATE=../plate-diagnostics PLATE_STATE=diag): the same
+#   per-case chain, state in sweep/diag/; a free-plume twin <Kn>_free (when
+#   Cases/<Kn>_free exists) runs just before <Kn>_zD25, and once both of a Kn
+#   are done, runCompare.sh (PAIRS=<Kn>, job dc-<Kn>, state compare-<Kn>) goes in
+#   ahead of the next case: done on its '<<< Completed: diagnostics compare <Kn>'
+#   line, else comparefailed;
+#   skipped if either run of the pair failed.
 # Exits when neither family has anything left.
 #
 # Safe to restart: state lives in sweep/; a re-run picks up where it stopped.
@@ -47,10 +54,15 @@
 #   SWEEP_ENV  (./hpc_env.sh)              file sourced for msub/showq/python
 #   PYTHON     (python)                    interpreter for the 'finished' checks
 #   PLATE      (<this dir>/../plate-unigas) the plate family root
+#   PLATE_STATE (plate)                    sweep/<PLATE_STATE>/: the plate family's
+#                                          state, held files and 2node.ok
+#   SWEEP_PLATE_CASES ("")                 space/comma separated plate cases, in
+#                                          order, instead of the full list (tests)
 set -o pipefail   # not -u: hpc_env.sh (Lmod, OpenFOAM) refuses it
 cd "$(dirname "$0")" || exit 1
 FAMILY=$PWD
 PLATE=${PLATE:-$FAMILY/../plate-unigas}
+PLATE_STATE=${PLATE_STATE:-plate}
 USER_NAME=$(id -un)
 POLL=${POLL:-300}   # seconds between queue checks (5 min since 2026-11-25)
 MAX_QUEUED=${MAX_QUEUED:-4}
@@ -61,9 +73,14 @@ ONESHOT=${ONESHOT:-0}
 [ "$DRY_RUN" = 1 ] && ONESHOT=1
 CASES=(Kn0p1_np1x Kn1_np1x Kn10_np1x Kn100_np1x Kn0p01_np1x Kn0p001_np1x Kn0p0001_np1x)
 PLATE_CASES=()
-for kn in Kn100 Kn10 Kn1 Kn0p1 Kn0p01 Kn0p001 Kn0p0001; do
-    for zd in 25 50 100; do PLATE_CASES+=("${kn}_zD${zd}"); done
-done
+if [ -n "${SWEEP_PLATE_CASES:-}" ]; then
+    read -ra PLATE_CASES <<< "${SWEEP_PLATE_CASES//,/ }"
+else
+    for kn in Kn100 Kn10 Kn1 Kn0p1 Kn0p01 Kn0p001 Kn0p0001; do   # cheapest first
+        [ -d "$PLATE/Cases/${kn}_free" ] && PLATE_CASES+=("${kn}_free")
+        for zd in 25 50 100; do PLATE_CASES+=("${kn}_zD${zd}"); done
+    done
+fi
 if [ "${PRINT_PLATE_CASES:-0}" = 1 ]; then printf '%s\n' "${PLATE_CASES[@]}"; exit 0; fi
 
 exec 3>&1   # the real stdout, for DRY_RUN lines printed inside $(submit ...)
@@ -74,7 +91,7 @@ log() {
 }
 
 if [ "$DRY_RUN" != 1 ]; then
-    mkdir -p "$STATE/plate"
+    mkdir -p "$STATE/$PLATE_STATE"
     if [ -f "$STATE/sweep.pid" ] && kill -0 "$(cat "$STATE/sweep.pid")" 2>/dev/null; then
         echo "runSweep: already running as PID $(cat "$STATE/sweep.pid")" >&2; exit 1
     fi
@@ -210,7 +227,7 @@ plate_meshed() {   # dir case jobid
 }
 
 plate_step() {   # case: advance an ended job, then submit the next job if a slot is free
-    local c=$1 key=plate/$1 dir=$PLATE/Cases/$1 phase id tries t0 new
+    local c=$1 key=$PLATE_STATE/$1 dir=$PLATE/Cases/$1 phase id tries t0 new
     read -r phase id tries t0 < <(get "$key")
     tries=$(num "$tries")
     case "$phase" in
@@ -251,12 +268,12 @@ plate_step() {   # case: advance an ended job, then submit the next job if a slo
     esac
     # phase is now pending, ready, resume or needpost: one job to submit
     [ "$nq" -lt "$MAX_QUEUED" ] || return
-    # multi-node runs wait until the 2-node launch is known to work (sweep/plate/2node.ok)
+    # multi-node runs wait until the 2-node launch is known to work (sweep/<PLATE_STATE>/2node.ok)
     if [[ $phase =~ ^(ready|resume)$ ]] && grep -qE '^#PBS -l nodes=([2-9]|[1-9][0-9])' "$dir/runCase.sh" \
-            && [ ! -f "$STATE/plate/2node.ok" ]; then
-        if [ ! -f "$STATE/plate/$c.held" ]; then
-            log "$key: multi-node run held until $STATE/plate/2node.ok exists"
-            [ "$DRY_RUN" = 1 ] || touch "$STATE/plate/$c.held"
+            && [ ! -f "$STATE/$PLATE_STATE/2node.ok" ]; then
+        if [ ! -f "$STATE/$PLATE_STATE/$c.held" ]; then
+            log "$key: multi-node run held until $STATE/$PLATE_STATE/2node.ok exists"
+            [ "$DRY_RUN" = 1 ] || touch "$STATE/$PLATE_STATE/$c.held"
         fi
         return
     fi
@@ -274,6 +291,49 @@ plate_step() {   # case: advance an ended job, then submit the next job if a slo
             log "$key: unknown phase '$phase'; left alone"; return ;;
     esac
     if [ -n "$new" ]; then nq=$((nq + 1)); else log "$key: msub failed in phase $phase (see msub.err); will retry"; fi
+}
+
+# ---- plate-diagnostics: per-Kn matched comparison --------------------------------
+# For every <Kn>_free in PLATE_CASES whose <Kn>_zD25 is listed too, when the
+# family has runCompare.sh: once both are done, msub -v PAIRS=<Kn> runCompare.sh
+# (job dc-<Kn>, output in $PLATE). Done when dc-<Kn>.o<id> has its own
+# '<<< Completed: diagnostics compare <Kn>' line (hpc_env.sh prints others).
+# Skipped (so the sweep can end) if either run failed.
+plate_phase() { get "$PLATE_STATE/$1" | cut -d' ' -f1; }
+listed() { local c; for c in "${PLATE_CASES[@]}"; do [ "$c" = "$1" ] && return 0; done; return 1; }
+compare_pass() {   # uses and updates nq, remaining
+    [ -f "$PLATE/runCompare.sh" ] || return 0
+    local c kn key phase id tries t0 pf pp new
+    for c in "${PLATE_CASES[@]}"; do
+        [[ $c == *_free ]] || continue
+        kn=${c%_free}; key=$PLATE_STATE/compare-$kn
+        listed "${kn}_zD25" || continue
+        read -r phase id tries t0 < <(get "$key")
+        case "$phase" in done|comparefailed|skipped) continue ;; esac
+        if [ "$phase" = running ]; then
+            remaining=1
+            ended "$id" "$t0" || continue
+            if grep -qsx "<<< Completed: diagnostics compare $kn" "$PLATE/dc-$kn.o$id"; then   # not hpc_env.sh's own lines
+                put "$key" done "$id" 1 "$t0"; log "$key: done; results in $PLATE/results/diagnostics/$kn"
+            else
+                put "$key" comparefailed "$id" 1 "$t0"; log "$key: runCompare $id FAILED; see $PLATE/dc-$kn.e$id"
+            fi
+            continue
+        fi
+        pf=$(plate_phase "$c"); pp=$(plate_phase "${kn}_zD25")
+        if [[ $pf =~ ^(failed|meshfailed|postfailed)$ || $pp =~ ^(failed|meshfailed|postfailed)$ ]]; then
+            put "$key" skipped - 0 0; log "$key: skipped ($c $pf, ${kn}_zD25 $pp)"; continue
+        fi
+        remaining=1
+        [ "$pf" = done ] && [ "$pp" = done ] || continue
+        [ "$nq" -lt "$MAX_QUEUED" ] || continue
+        new=$(submit "$PLATE" -N "dc-$kn" -v "PAIRS=$kn" runCompare.sh)
+        if [ -n "$new" ]; then
+            nq=$((nq + 1)); put "$key" running "$new" 1 "$(date +%s)"; log "$key: submitted runCompare.sh as $new"
+        else
+            log "$key: msub failed (see msub.err); will retry"
+        fi
+    done
 }
 
 plate_pass() {
@@ -315,6 +375,7 @@ while :; do
         nq=$(n_queued)   # counted once per poll; showq can lag a fresh msub
         extra_pass
         cai_pass
+        compare_pass
         plate_pass
         [ "$remaining" -eq 1 ] || break
     else
@@ -327,7 +388,11 @@ done
 summary() {   # family-prefixed final phase of every case
     local c
     for c in "${CASES[@]}"; do printf '%s=%s ' "${c%_np1x}" "$(get "$c" | cut -d' ' -f1)"; done
-    for c in "${PLATE_CASES[@]}"; do printf 'plate/%s=%s ' "$c" "$(get "plate/$c" | cut -d' ' -f1)"; done
+    for c in "${PLATE_CASES[@]}"; do printf '%s/%s=%s ' "$PLATE_STATE" "$c" "$(plate_phase "$c")"; done
+    for c in "${PLATE_CASES[@]}"; do
+        [[ $c == *_free ]] && listed "${c%_free}_zD25" && [ -f "$PLATE/runCompare.sh" ] \
+            && printf '%s/compare-%s=%s ' "$PLATE_STATE" "${c%_free}" "$(plate_phase "compare-${c%_free}")"
+    done
 }
 log "sweep complete: $(summary)"
 stop 0

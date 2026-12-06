@@ -134,8 +134,11 @@ class Sweep:
         return self.msub_log()[before:]
 
     def plate_cases(self) -> list[str]:
+        return self.plate_cases_env({})
+
+    def plate_cases_env(self, extra: dict) -> list[str]:
         proc = subprocess.run(["bash", str(self.cai / "runSweep.sh")],
-                              env=self._env({"PRINT_PLATE_CASES": "1"}),
+                              env=self._env({"PRINT_PLATE_CASES": "1", **extra}),
                               capture_output=True, text=True, timeout=30)
         return proc.stdout.split()
 
@@ -354,3 +357,120 @@ def test_pending_extra_job_does_not_keep_finished_sweep_alive(sweep):
     sweep.queue("1", "2", "3", "4")                      # full: the extra cannot go in
     sweep.run_pass(env={"ONESHOT": "0", "POLL": "1"})    # must exit, not loop
     assert "sweep complete" in (sweep.state_dir / "sweep.log").read_text()
+
+
+# ---- plate-diagnostics: own state dir, free twins, per-Kn compare --------------
+# PLATE=<plate-diagnostics> PLATE_STATE=diag: the state lives in sweep/diag/,
+# <Kn>_free runs just before <Kn>_zD25 when Cases/<Kn>_free exists, and
+# runCompare.sh (PAIRS=<Kn>) follows once both of a Kn are done.
+DIAG_ENV = {"PLATE_STATE": "diag"}
+
+
+def add_twins(sweep, kns=("Kn100", "Kn10", "Kn1", "Kn0p1", "Kn0p01", "Kn0p001", "Kn0p0001")):
+    for kn in kns:
+        sweep.plate_case(f"{kn}_free").mkdir(parents=True)
+    (sweep.plate / "runCompare.sh").write_text("#PBS -N diag-compare\n")
+
+
+def test_plate_state_knob_keeps_old_state_apart(sweep):
+    sweep.set_state("plate/Kn100_zD25", "done 1 1 0")          # the production sweep's
+    sweep.queue("83366", "83376")
+    assert sweep.run_pass(env=DIAG_ENV)[0] == "Kn100_zD25 -N pm-Kn100_zD25 runMesh.sh"
+    assert sweep.state("diag/Kn100_zD25").split()[0] == "meshing"
+    assert sweep.state("plate/Kn100_zD25") == "done 1 1 0"
+
+
+def test_free_twin_runs_just_before_its_zd25(sweep):
+    add_twins(sweep)
+    order = sweep.plate_cases()
+    assert order[:4] == ["Kn100_free", "Kn100_zD25", "Kn100_zD50", "Kn100_zD100"]
+    assert order.index("Kn0p0001_free") == order.index("Kn0p0001_zD25") - 1
+    assert len(order) == 28
+
+
+def test_case_list_override(sweep):
+    add_twins(sweep)
+    assert sweep.plate_cases_env({"SWEEP_PLATE_CASES": "Kn100_free,Kn100_zD25"}) == \
+        ["Kn100_free", "Kn100_zD25"]
+
+
+def _both_done(sweep, kn="Kn100"):
+    sweep.set_state(f"diag/{kn}_free", "done 1 1 0")
+    sweep.set_state(f"diag/{kn}_zD25", "done 2 1 0")
+
+
+def test_compare_submitted_once_pair_is_done(sweep):
+    add_twins(sweep)
+    _both_done(sweep)
+    sweep.queue("83366", "83376")
+    new = sweep.run_pass(env=DIAG_ENV)
+    assert new[0] == "plate -N dc-Kn100 -v PAIRS=Kn100 runCompare.sh"
+    assert sweep.state("diag/compare-Kn100").split()[:2] == ["running", "90000"]
+    sweep.queue("83366", "83376", "90000", "90001")
+    assert not any("runCompare" in l for l in sweep.run_pass(env=DIAG_ENV))
+
+
+def test_compare_waits_for_both_runs(sweep):
+    add_twins(sweep)
+    sweep.set_state("diag/Kn100_free", "done 1 1 0")
+    sweep.set_state("diag/Kn100_zD25", "post 2 1 0")
+    sweep.queue("83366", "83376", "2")
+    assert not any("runCompare" in l for l in sweep.run_pass(env=DIAG_ENV))
+    assert sweep.state("diag/compare-Kn100").split()[0] == "pending"
+
+
+def test_compare_done_needs_completed_line(sweep):
+    add_twins(sweep)
+    _both_done(sweep)
+    sweep.set_state("diag/compare-Kn100", "running 90005 1 0")
+    (sweep.plate / "dc-Kn100.o90005").write_text("<<< Completed: diagnostics compare Kn100\n")
+    sweep.queue("83366", "83376")
+    sweep.run_pass(env=DIAG_ENV)
+    assert sweep.state("diag/compare-Kn100").split()[0] == "done"
+
+
+def test_compare_without_completed_line_is_comparefailed(sweep):
+    add_twins(sweep)
+    _both_done(sweep)
+    sweep.set_state("diag/compare-Kn100", "running 90005 1 0")
+    (sweep.plate / "dc-Kn100.o90005").write_text(            # the environment loaded, then it died
+        "<<< Completed: load OpenFOAM environment\n### Kn100\n")
+    sweep.queue("83366", "83376")
+    sweep.run_pass(env=DIAG_ENV)
+    assert sweep.state("diag/compare-Kn100").split()[0] == "comparefailed"
+
+
+def test_compare_skipped_when_a_run_failed_and_sweep_can_finish(sweep):
+    add_twins(sweep, kns=("Kn100",))
+    for c in CAI:
+        sweep.set_state(c, "done 1 1 0")
+    for c in ["Kn100_free"] + PLATE:
+        sweep.set_state(f"diag/{c}", "done 1 1 0")
+    sweep.set_state("diag/Kn100_free", "failed 1 1 0")
+    sweep.queue()
+    sweep.run_pass(env={**DIAG_ENV, "ONESHOT": "0", "POLL": "1"})   # must exit, not loop
+    assert sweep.state("diag/compare-Kn100").split()[0] == "skipped"
+    log = (sweep.state_dir / "sweep.log").read_text()
+    assert "sweep complete" in log and "diag/compare-Kn100=skipped" in log
+
+
+def test_no_runcompare_means_no_compare(sweep):
+    for kn in ("Kn100",):
+        sweep.plate_case(f"{kn}_free").mkdir(parents=True)
+    _both_done(sweep)
+    sweep.queue("83366", "83376")
+    assert not any("runCompare" in l for l in sweep.run_pass(env=DIAG_ENV))
+
+
+def test_two_node_marker_read_from_plate_state_dir(sweep):
+    for c in PLATE[:PLATE.index("Kn0p001_zD25")]:
+        sweep.set_state(f"diag/{c}", "done 1 1 0")
+    (sweep.plate_case("Kn0p001_zD25") / "runCase.sh").write_text("#PBS -l nodes=2:ppn=192\n")
+    sweep.set_state("diag/Kn0p001_zD25", "ready - 0 0")
+    (sweep.state_dir / "plate").mkdir(exist_ok=True)
+    (sweep.state_dir / "plate" / "2node.ok").touch()          # the production marker: not this one
+    sweep.queue("83366", "83376")
+    assert not any("pr-Kn0p001_zD25" in l for l in sweep.run_pass(env=DIAG_ENV))
+    sweep.queue("83366", "83376")
+    (sweep.state_dir / "diag" / "2node.ok").touch()
+    assert sweep.run_pass(env=DIAG_ENV)[0] == "Kn0p001_zD25 -N pr-Kn0p001_zD25 runCase.sh"

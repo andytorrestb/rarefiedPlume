@@ -247,3 +247,5 @@ cases/plate-diagnostics/Cases/*/results/
 cases/plate-diagnostics/Tests/
 cases/plate-diagnostics/log.Allwmake
 cases/plate-diagnostics/diag-*.[eo][0-9]*
+# the Allpost family-refresh lock (flock)
+cases/*/results/.family.lock
