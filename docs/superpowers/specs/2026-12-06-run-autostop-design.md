@@ -175,3 +175,30 @@ by the generator (as `diagnostics:` is); `enabled: false` turns it off for a cas
   cadence.
 - Expected saving (pilot, plate transits, today 12.7): Kn100 ≈ 7.6 (−40 %),
   Kn0p01 ≈ 10.2 (−20 %); the replay (§5.2) gives the real numbers.
+
+## 7. Replay results (plan Task 5, 2026-12-06)
+
+The rule above, replayed on every recorded history (checks every 200 steps ≈
+0.2 plate transits, two consecutive passes, the leg caps of a real run). Plate
+transits; every run is 12.7 long today, startup cap 8.45.
+
+| run | startup ends (by) | latest settling | sampling ends | saved | max \|mean − full\| |
+|---|---|---|---|---|---|
+| Kn100_zD25 (pilot v2) | 6.41 (verdict) | 3.55 | 9.63 | 3.0 (24 %) | 0.03 % |
+| Kn100_zD25 (pilot v1) | 5.42 (verdict) | 4.82 | 8.68 | 4.0 (31 %) | 0.03 % |
+| Kn100_zD25 (2026-12-05) | 5.73 (verdict) | 3.80 | 8.96 | 3.7 (29 %) | 0.08 % |
+| Kn100_free (pilot, 2026-12-05) | 8.45 (cap) | 6.34 | 11.6 | 1.0–1.1 (8 %) | 0.01 % |
+| Kn0p01_zD25 (pilot v2, v1) | 8.45 (cap) | 6.21 | 11.5 | 1.2 (9 %) | 0.14 % |
+| Kn0p01_free (pilot) | 6.38 (verdict) | 5.07 | 9.41 | 3.3 (26 %) | 0.03 % |
+
+Both acceptance checks hold on every run: startup never ends before the
+full-run settling time of any series, and the sampled means agree with the
+full runs within 0.14 % (target 0.5 %).
+
+The savings are below §6's estimate because MSER-5 places the truncation in
+the first half of the data it sees: a series that settles at T passes at ~2 T
+at the earliest, so wherever 2 T exceeds the startup cap (Kn0p01, the Kn100
+twin) only the sampling leg is shortened. A trailing-window test (the last
+plate transit against the one before) was replayed as an alternative and
+rejected: it began averaging at 2.6 plate transits on Kn0p01 (settles ~6) and
+before MHalfY had settled at Kn100 (bias −0.2 to −0.3 %), the first anti-goal.
