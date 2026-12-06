@@ -2,6 +2,14 @@
 # and study.yaml. Do not edit: change those and regenerate.
 # Design: docs/superpowers/specs/2026-11-24-plate-impingement-kn-sweep-unigasfoam-design.md
 
+autostop:
+  check_minutes: 10
+  consecutive: 2
+  enabled: true
+  min_sampling_plate_transits: 3.0
+  min_startup_plate_transits: 2.0
+  precision: 0.005
+  settled_window_plate_transits: 1.0
 checks:
   max_nozzle_area_error: 0.05
   min_nozzle_faces: 12

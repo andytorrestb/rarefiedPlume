@@ -51,6 +51,17 @@
 # Every decision is appended to rebalance.log. A lost particle, or a re-split
 # step that failed half-way, writes REBALANCE_FAILED, and Allrun refuses to run
 # until a person has checked the case and removed it.
+#
+# Auto-stop (plumetools.plateugf autostop; on unless case.yaml's autostop.enabled
+# is false or a file NO_AUTOSTOP is in the case directory). A second watcher runs
+# `autostop check . --leg <leg>` every autostop.check_minutes (AUTOSTOP_CHECK_S
+# overrides, in seconds) on the per-step history; once the startup loads have
+# settled, or the sampled means are precise enough, it stops the solver with
+# stopAt writeNow. After the solver (and at the start of every pass, for a job
+# killed in between) `autostop apply .` moves the averaging start / the end time
+# in controlDict.startup, controlDict.sampling and fieldPropertiesDict, so
+# resume-plan and finished see the shortened run; decisions go to autostop.log.
+# An auto-stop wins over a rebalance stop: no re-split before the sampling leg.
 
 set -uo pipefail
 SELF=${0##*/}
@@ -156,6 +167,7 @@ foam_tool() {
 # --------------------------------------------------------------------------- #
 
 REBALANCE_ON=0 WATCH_S="" WATCHER="" REBALANCE_STEP="" REBALANCE_TIMES=""
+AUTOSTOP_ON=0 AUTOSTOP_EVERY_S="" AUTOSTOP_WATCHER="" AUTOSTOPPED=0
 REBALANCE=0 REBALANCE_TOTAL="" REBALANCE_IMBALANCE="" REBALANCE_REASON=""
 
 rebalance() { $PYTHON -m plumetools.cai2012ugf.rebalance "$@"; }
@@ -249,6 +261,22 @@ EOF
          "${REBALANCE_IMBALANCE:-unknown},$REBALANCE_TIMES"
 }
 
+# Stop the solver at its next step, with a write. uniGasFoam re-reads
+# system/controlDict while it runs: never rewrite it in place (a read mid-write
+# sees a partial dict). Edit a copy (system/controlDict.$3), rename it; leave the
+# marker $1 (none if empty) and print $2.
+request_stop() {
+    if cp system/controlDict "system/controlDict.$3" \
+       && foamDictionary "system/controlDict.$3" -entry stopAt -set writeNow >/dev/null 2>&1 \
+       && mv -f "system/controlDict.$3" system/controlDict; then
+        [ -z "$1" ] || touch "$1"
+        echo "    $2"
+        return 0
+    fi
+    rm -f "system/controlDict.$3"
+    return 1
+}
+
 # The watcher: after $1 s, stop the solver at its next step, with a write, and
 # leave .rebalance-stop. Its sleep runs in the background of the subshell so a
 # TERM (stop_watcher) ends the wait at once; once it has fired it ignores TERM,
@@ -261,16 +289,8 @@ start_watcher() {
         sleep "$1" >/dev/null 2>&1 </dev/null &
         wait $! || exit 0
         trap '' TERM
-        # uniGasFoam re-reads system/controlDict while it runs: never rewrite it
-        # in place (a read mid-write sees a partial dict). Edit a copy, rename it.
-        if cp system/controlDict system/controlDict.watcher \
-           && foamDictionary system/controlDict.watcher -entry stopAt -set writeNow >/dev/null 2>&1 \
-           && mv -f system/controlDict.watcher system/controlDict; then
-            touch .rebalance-stop
-            echo "    rebalance: $REBALANCE_HOURS h into this pass: stopAt writeNow"
-        else
-            echo "    WARNING: rebalance: the watcher could not set stopAt writeNow; the leg runs on"
-        fi
+        request_stop .rebalance-stop "rebalance: $REBALANCE_HOURS h into this pass: stopAt writeNow" watcher \
+            || echo "    WARNING: rebalance: the watcher could not set stopAt writeNow; the leg runs on"
     ) &
     WATCHER=$!
 }
@@ -287,7 +307,55 @@ stop_watcher() {
     rm -f system/controlDict.watcher
 }
 
+# The auto-stop watcher: every AUTOSTOP_EVERY_S, `autostop check` on leg $1.
+# Exit 0: the leg is done (the check wrote .autostop-$1): stop the solver. 1: carry
+# on. Anything else: the check cannot decide (reported once; log.autostop): carry
+# on. The sleep and the check run in the background so a TERM ends them at once.
+start_autostop_watcher() {
+    (
+        set +u
+        trap 'kill $! 2>/dev/null; exit 0' TERM
+        reported=0
+        while :; do
+            sleep "$AUTOSTOP_EVERY_S" >/dev/null 2>&1 </dev/null &
+            wait $! || exit 0
+            $PYTHON -m plumetools.plateugf autostop check . --leg "$1" >> log.autostop 2>&1 </dev/null &
+            wait $!
+            rc=$?
+            if [ "$rc" -eq 0 ]; then
+                trap '' TERM
+                request_stop "" "autostop: the $1 leg is done (autostop.log): stopAt writeNow" autostop \
+                    || echo "    WARNING: autostop: could not set stopAt writeNow; the leg runs on"
+                exit 0
+            elif [ "$rc" -ne 1 ] && [ "$reported" -eq 0 ]; then
+                echo "    WARNING: autostop: the check cannot decide (log.autostop); the leg runs on"
+                reported=1
+            fi
+        done
+    ) &
+    AUTOSTOP_WATCHER=$!
+}
+
+stop_autostop_watcher() {
+    [ -n "$AUTOSTOP_WATCHER" ] || return 0
+    kill -TERM "$AUTOSTOP_WATCHER" 2>/dev/null
+    wait "$AUTOSTOP_WATCHER" 2>/dev/null
+    AUTOSTOP_WATCHER=""
+    rm -f system/controlDict.autostop
+}
+
+# Carry out a recorded auto-stop (`autostop apply`); AUTOSTOPPED=1 when one was.
+autostop_apply() {
+    local out
+    out=$($PYTHON -m plumetools.plateugf autostop apply . 2>&1) || die "autostop: $out"
+    case "$out" in
+        *"nothing to apply"*) ;;
+        *) echo "    $out"; AUTOSTOPPED=1 ;;
+    esac
+}
+
 on_exit() {
+    stop_autostop_watcher
     stop_watcher
     if [ -n "$REBALANCE_STEP" ]; then
         {
@@ -377,6 +445,23 @@ KEEP=""
 $PYTHON -c "from plumetools.cai2012ugf.settings import load_settings
 import sys; sys.exit(0 if load_settings('.').writes.keep_lagrangian else 1)" && KEEP="-keep-lagrangian"
 
+# auto-stop (see the header): its settings from case.yaml, NO_AUTOSTOP honoured
+AUTOSTOP_ENABLED=0
+AUTOSTOP_CONFIG=$($PYTHON -m plumetools.plateugf autostop config . 2>/dev/null) || AUTOSTOP_CONFIG=""
+[[ "$AUTOSTOP_CONFIG" =~ ^AUTOSTOP_ENABLED=[01]\ AUTOSTOP_EVERY_S=[0-9.eE+-]+$ ]] && eval "$AUTOSTOP_CONFIG"
+if [ "$AUTOSTOP_ENABLED" = 1 ]; then
+    if have foamDictionary; then
+        AUTOSTOP_ON=1
+        AUTOSTOP_EVERY_S=${AUTOSTOP_CHECK_S:-$AUTOSTOP_EVERY_S}
+        trap on_exit EXIT
+        echo "    autostop: on, a check every $AUTOSTOP_EVERY_S s (autostop.log; NO_AUTOSTOP turns it off)"
+    else
+        echo "    WARNING: autostop: foamDictionary is not on PATH; auto-stop is off"
+    fi
+else
+    echo "    autostop: off"
+fi
+
 STOP_AT=""
 if [ -n "$STOP_TRANSITS" ]; then
     STOP_AT=$($PYTHON -m plumetools.plateugf stop-at . "$STOP_TRANSITS") \
@@ -412,6 +497,7 @@ echo "### $CASE_NAME: uniGasFoam on $NP rank(s)"
 PREVIOUS="none"
 while true; do
     RESUME="" PROC_TIME="" PROC_COUNT=0 DECOMPOSE=all RECONSTRUCT_FIRST=0 LEG="" REFUSAL=0
+    [ "$AUTOSTOP_ON" -eq 1 ] && autostop_apply      # a stop the last job recorded but did not apply
     PLAN=$($PYTHON -m plumetools.plateugf resume-plan . --np "$NP") \
         || die "this case cannot be continued as it is (above)."
     eval "$PLAN"    # RESUME CASE_TIME PROC_TIME PROC_COUNT DECOMPOSE RECONSTRUCT_FIRST LEG REFUSAL ...
@@ -465,7 +551,7 @@ print('%.12g' % aligned_interval($END - $RESUME, $(foam_entry writeInterval syst
         have mpirun || die "'mpirun' is not on PATH (use --serial for one process)"
         if [ "$DECOMPOSE" = none ]; then
             echo "    processor0..$((NP - 1)) already hold t = $PROC_TIME"
-            if [ "$REBALANCE_ON" -eq 1 ] && [ -n "$RESUME" ]; then
+            if [ "$REBALANCE_ON" -eq 1 ] && [ -n "$RESUME" ] && [ "$AUTOSTOPPED" -eq 0 ]; then
                 rebalance_decide "$RESUME" \
                     || echo "    WARNING: rebalance: $REBALANCE_REASON; carrying on on the old split"
                 if [ "${REBALANCE:-0}" = 1 ]; then
@@ -483,7 +569,7 @@ print('%.12g' % aligned_interval($END - $RESUME, $(foam_entry writeInterval syst
                 run reconstructPar.resume "$RECONSTRUCT_PAR" -newTimes
             fi
             MEASURED=0
-            if [ "$REBALANCE_ON" -eq 1 ]; then
+            if [ "$REBALANCE_ON" -eq 1 ] && [ "$AUTOSTOPPED" -eq 0 ]; then
                 # Re-decomposing anyway, so no imbalance or walltime threshold:
                 # only whether the state at $RESUME can be measured and moved.
                 if ! rebalance_decide "$RESUME" --min-imbalance 0 --min-walltime 0; then
@@ -526,13 +612,24 @@ print('%.12g' % aligned_interval($END - $RESUME, $(foam_entry writeInterval syst
             || die "could not mark t = $RESUME for a restart"
     fi
     STOPPED=0
+    AUTOSTOPPED=0
     if [ "$REBALANCE_ON" -eq 1 ] && [ "$LEG" = startup ] && [ "$NP" -gt 1 ]; then
         start_watcher "$WATCH_S"
     fi
+    [ "$AUTOSTOP_ON" -eq 1 ] && start_autostop_watcher "$LEG"
     if [ "$NP" -gt 1 ]; then
         solve mpirun -np "$NP" uniGasFoam -parallel $KEEP $DECOMP_ARGS
     else
         solve uniGasFoam $KEEP
+    fi
+    if [ "$AUTOSTOP_ON" -eq 1 ]; then
+        stop_autostop_watcher
+        stop_watcher
+        autostop_apply
+        if [ "$AUTOSTOPPED" -eq 1 ] && [ -f .rebalance-stop ]; then
+            rm -f .rebalance-stop
+            echo "    autostop: the leg ended on auto-stop; no re-split"
+        fi
     fi
     if [ "$REBALANCE_ON" -eq 1 ]; then
         # The next pass's controlDict copy puts stopAt back.

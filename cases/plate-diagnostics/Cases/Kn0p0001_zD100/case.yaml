@@ -301,3 +301,11 @@ plate_diagnostics:
   block_interval_s: null
   flush_rows: 2000
   surface_clearance_fraction: 0.5
+autostop:
+  enabled: true
+  precision: 0.005
+  min_startup_plate_transits: 2.0
+  settled_window_plate_transits: 1.0
+  min_sampling_plate_transits: 3.0
+  check_minutes: 10
+  consecutive: 2
