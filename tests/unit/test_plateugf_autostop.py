@@ -370,3 +370,11 @@ def test_replay_respects_the_leg_caps():
     assert r["startup_by"] == "cap"
     assert r["t_sampling_stop"] <= 8 * T_PLATE + 100 * DT                     # the old end, at worst
     assert r["plate_transits_saved"] == pytest.approx((t[-1] - r["t_sampling_stop"]) / T_PLATE)
+
+
+def test_cli_config_prints_shell_settings(case, capsys):
+    assert autostop.main(["config", str(case)]) == 0
+    assert capsys.readouterr().out.split() == ["AUTOSTOP_ENABLED=1", "AUTOSTOP_EVERY_S=600"]
+    (case / "NO_AUTOSTOP").touch()
+    assert autostop.main(["config", str(case)]) == 0
+    assert capsys.readouterr().out.split()[0] == "AUTOSTOP_ENABLED=0"

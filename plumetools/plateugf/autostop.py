@@ -445,6 +445,8 @@ def main(argv=None) -> int:
     check.add_argument("--leg", choices=LEGS, required=True)
     apply = steps.add_parser("apply", help="carry out a recorded stop (exit 2: refused)")
     apply.add_argument("case_dir", type=Path)
+    conf = steps.add_parser("config", help="AUTOSTOP_ENABLED=0|1 AUTOSTOP_EVERY_S=<s>, for Allrun to eval")
+    conf.add_argument("case_dir", type=Path)
     status = steps.add_parser("status", help="print autostop.log")
     status.add_argument("case_dir", type=Path)
     rep = steps.add_parser("replay", help="where the auto-stop would have stopped a recorded run")
@@ -467,6 +469,10 @@ def main(argv=None) -> int:
             print(f"autostop: refused: {exc}")
             return 2
         print(f"autostop: {line}" if line else "autostop: nothing to apply")
+        return 0
+    if args.step == "config":
+        cfg = load_config(args.case_dir)
+        print(f"AUTOSTOP_ENABLED={int(cfg.enabled)} AUTOSTOP_EVERY_S={cfg.check_minutes * 60.0:g}")
         return 0
     if args.step == "status":
         log = Path(args.case_dir) / LOG
