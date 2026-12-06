@@ -240,7 +240,7 @@ cases/*-unigas/**/*.crash-*
 cases/cai2012-unigas/sweep.bak-*/
 
 # plate-diagnostics: generated case trees (system/, constant/, results/) and the
-# solver-test copies; run output, not source. results/ at the study level is kept.
+# solver-test copies; run output, not source. results/ is never committed.
 cases/plate-diagnostics/Cases/*/system/
 cases/plate-diagnostics/Cases/*/constant/
 cases/plate-diagnostics/Cases/*/results/
@@ -250,3 +250,5 @@ cases/plate-diagnostics/diag-*.[eo][0-9]*
 # the Allpost family-refresh lock (flock)
 cases/*/results/.family.lock
 cases/plate-diagnostics/pre-autostop/
+cases/plate-diagnostics/results/
+cases/cai2012-virtual-collision/results/
