@@ -636,11 +636,30 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
     a4 = {"capture": _within(cap["f_free_fwd"], cap["f_cai"], cap["f_free_fwd_sem"]) if cai else None,
           "theta50": {f"{R:g}": abs(s["theta50"] - s["theta50_cai"]) for R, s in ang_free_s.items()}}
 
+    from plumetools.plateugf import loadstime
+    geom, _ = diagio.read_blocks(plate_dir)
+    mult = diagio.symmetry_multiplicity(plate_dir)
+    binned, converged = [], {}
+    for column, kind in LOADS.items():
+        factor = mult if kind == "mult" else 2.0
+        y = factor * h[column].to_numpy(float)
+        b = diagstats.time_bin(h["t"], h["dt"], y, geom.block_interval)
+        b["running_mean"] = loadstime.running_mean(h["t"], h["dt"], y, history[column]["settle_t"], b["t_end"])
+        converged[column] = loadstime.converged_t(b["t_end"], b["running_mean"], history[column]["mean"],
+                                                  history[column]["sem"])
+        binned.append(b.assign(load=column))
+    binned = pd.concat(binned, ignore_index=True)
+    try:
+        t_transit = _plate_tuple(plate_dir)[0] / _exit(free_dir)["speed"]
+    except Exception:                               # unit fixtures carry no exit state / plate
+        t_transit = None
+
     summary = {
         "free_case": str(free_dir), "plate_case": str(plate_dir),
         "window": {"t0_free": t0_free, "t0_plate": t0_plate, "average_start_free": avg_free,
-                   "average_start_plate": avg_plate, "settle_t": settle},
-        "loads": {k: {kk: v[kk] for kk in ("mean", "sem", "settle_t", "n_batches", "sensitivity", "flags")}
+                   "average_start_plate": avg_plate, "settle_t": settle, "t_transit": t_transit},
+        "loads": {k: {**{kk: v[kk] for kk in ("mean", "sem", "settle_t", "n_batches", "sensitivity", "flags")},
+                      "converged_t": converged[k]}
                   for k, v in history.items()},
         "angular": {"free": {f"{R:g}": s for R, s in ang_free_s.items()},
                     "plate": {f"{R:g}": s for R, s in ang_plate_s.items()}},
@@ -663,14 +682,7 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                    for name in ("free", "plate")]).to_csv(out_dir / "cone_section.csv", index=False)
         pd.concat([spheres["rays"][name].assign(case=name) for name in ("free", "plate")]).to_csv(
             out_dir / "ray_profiles.csv", index=False)
-    geom, _ = diagio.read_blocks(plate_dir)
-    mult = diagio.symmetry_multiplicity(plate_dir)
-    binned = []
-    for column, kind in LOADS.items():
-        factor = mult if kind == "mult" else 2.0
-        b = diagstats.time_bin(h["t"], h["dt"], factor * h[column], geom.block_interval)
-        binned.append(b.assign(load=column))
-    pd.concat(binned).to_csv(out_dir / "history_binned.csv", index=False)
+    binned.to_csv(out_dir / "history_binned.csv", index=False)
 
     if figures:
         from plumetools.plateugf import diagplots
