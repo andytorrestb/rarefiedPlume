@@ -474,3 +474,16 @@ def test_two_node_marker_read_from_plate_state_dir(sweep):
     sweep.queue("83366", "83376")
     (sweep.state_dir / "diag" / "2node.ok").touch()
     assert sweep.run_pass(env=DIAG_ENV)[0] == "Kn0p001_zD25 -N pr-Kn0p001_zD25 runCase.sh"
+
+
+def test_twin_done_log_names_no_results(sweep):
+    add_twins(sweep)
+    sweep.set_state("diag/Kn100_free", "post 90001 1 0")
+    sweep.set_state("diag/Kn100_zD25", "post 90002 1 0")
+    sweep.queue("83366", "83376")
+    sweep.run_pass(env=DIAG_ENV)
+    log = (sweep.state_dir / "sweep.log").read_text()
+    twin = [l for l in log.splitlines() if "Kn100_free: done" in l]
+    assert twin and "results" not in twin[0]
+    plate = [l for l in log.splitlines() if "Kn100_zD25: done" in l]
+    assert plate and "results" in plate[0]

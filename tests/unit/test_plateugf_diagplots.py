@@ -247,3 +247,19 @@ def test_ray_rows_share_y(tmp_path, monkeypatch):
     axes = np.array(figs[0].axes).reshape(len(diagplots.RAY_ROWS), 3)
     for row in axes:
         assert all(ax.get_ylim() == row[0].get_ylim() for ax in row)
+
+
+def test_summary_carries_autostop_decisions(tmp_path):
+    free, plate = _pair(tmp_path)
+    (plate / "autostop.log").write_text(
+        "2026-12-06T10:00:00Z leg=startup t=0.0012 old_average_start=0.0015 new_end=0.0027 "
+        "old_end=0.003 reason=settled\n"
+        "2026-12-06T12:00:00Z leg=sampling t=0.0021 old_end=0.0027 reason=precise\n")
+    summary = json.loads(diagnostics.compare(free, plate, tmp_path / "out", figures=False,
+                                             cai=False).read_text())
+    assert summary["autostop"]["free"] == []
+    plate_log = summary["autostop"]["plate"]
+    assert [d["leg"] for d in plate_log] == ["startup", "sampling"]
+    assert plate_log[0]["time"] == "2026-12-06T10:00:00Z"
+    assert plate_log[0]["t"] == 0.0012 and plate_log[0]["reason"] == "settled"
+    assert plate_log[1]["old_end"] == 0.0027

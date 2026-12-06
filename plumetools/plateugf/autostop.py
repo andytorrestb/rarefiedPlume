@@ -388,6 +388,30 @@ def _log(case_dir: Path, **items) -> str:
     return line
 
 
+def read_log(case_dir: Path) -> list[dict]:
+    """The decisions in ``autostop.log``, oldest first: ``time`` (UTC stamp) plus
+    each ``key=value``, numbers as floats; ``[]`` when there is no log."""
+    path = Path(case_dir) / LOG
+    if not path.exists():
+        return []
+    out = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        parts = raw.split()
+        if not parts:
+            continue
+        entry: dict = {"time": parts[0]}
+        for item in parts[1:]:
+            key, sep, value = item.partition("=")
+            if not sep:
+                continue
+            try:
+                entry[key] = float(value)
+            except ValueError:
+                entry[key] = value
+        out.append(entry)
+    return out
+
+
 def apply_case(case_dir: Path) -> str | None:
     """After the solver: carry out a recorded stop (``.autostop-<leg>``) on the
     leg controlDicts and the averaging start, at the newest complete time; the

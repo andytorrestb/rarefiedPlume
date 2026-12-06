@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from plumetools.plateugf import diagio, diagstats
+from plumetools.plateugf import autostop, diagio, diagstats
 
 #: Cell edge of the quadrature of Cai's fluxes over the plate rectangle [m].
 CAI_GRID_M = 0.125
@@ -667,6 +667,7 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
         "sphere_fields": spheres["summary"] if spheres else None,
         "acceptance": {"A0": a0, "A1": a1, "A4": a4, "A5": a5},
         "guard_violations": guard, "flags": flags,
+        "autostop": {"free": autostop.read_log(free_dir), "plate": autostop.read_log(plate_dir)},
     }
     path = out_dir / "summary.json"
     path.write_text(json.dumps(_clean(summary), indent=2), encoding="utf-8")

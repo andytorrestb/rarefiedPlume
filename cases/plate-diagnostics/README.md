@@ -61,6 +61,46 @@ last checkpoint.
 
 **Never delete `postProcessing/plateDiagnostics`.**
 
+## Auto-stop
+
+`Allrun` ends each leg once the per-step history says it is done, instead of
+running to the fixed `average_start_s` / `end_time_s` (those stay as caps).
+A watcher runs `python -m plumetools.plateugf autostop check . --leg <leg>`
+every `check_minutes` and stops the solver with `stopAt writeNow` after
+`consecutive` passing checks in a row.
+
+| Leg | Stops when | Monitored |
+|---|---|---|
+| startup | every load has settled (MSER-5, no `no_settle` flag) for `settled_window_plate_transits`, the two halves of that stretch agree (within 3·√2 SEM), and at least `min_startup_plate_transits` have run | plate: `Fx`, `ShearAbsUp`, `Q`, `MHalfY`; twin: `nParcels`, backflow rate |
+| sampling | at least `min_sampling_plate_transits` of averaging, ≥ 20 batch means, and 2·SEM/\|mean\| ≤ `precision` for every load | same |
+
+A plate transit is the stand-off divided by the nozzle exit speed. Defaults
+(override under `autostop:` in `study.yaml` or a case's `case.yaml`):
+
+```yaml
+autostop:
+  enabled: true
+  precision: 0.005                    # 2 SEM / |mean|
+  min_startup_plate_transits: 2.0
+  settled_window_plate_transits: 1.0
+  min_sampling_plate_transits: 3.0
+  check_minutes: 10.0
+  consecutive: 2
+```
+
+After the solver (and at the start of every job, for a job killed in between)
+`autostop apply .` moves the window: a startup stop at `t_s` sets the startup
+endTime and the averaging start to `t_s` and the sampling endTime to
+`t_s + (end_time_s − average_start_s)`; a sampling stop sets the sampling
+endTime to the stop time. An auto-stop wins over a rebalance stop (no re-split
+before sampling).
+
+- Turn it off for one case: `touch NO_AUTOSTOP` in the case directory.
+- Decisions: `autostop.log` (one line each; `autostop status .` prints it);
+  check output: `log.autostop`. The compare's `summary.json` carries both
+  cases' decisions under `autostop`.
+- What it would have saved on a finished run: `autostop replay .`.
+
 ## Running a matched comparison
 
 One command per exit Knudsen number, once both runs of the pair have finished

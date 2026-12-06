@@ -262,7 +262,11 @@ plate_step() {   # case: advance an ended job, then submit the next job if a slo
             if grep -qs '^FAILED' "$dir/pp-$c.e$id"; then
                 put "$key" postfailed "$id" "$tries" "$t0"; log "$key: runPost $id FAILED; see $dir/pp-$c.e$id"
             else
-                put "$key" done "$id" "$tries" "$t0"; log "$key: done; results in $dir/results"
+                put "$key" done "$id" "$tries" "$t0"
+                case "$c" in
+                    *_free) log "$key: done; free twin: its loads and fields stay in $dir for the compare" ;;
+                    *)      log "$key: done; results in $dir/results" ;;
+                esac
             fi
             return ;;
     esac
