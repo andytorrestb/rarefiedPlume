@@ -355,14 +355,17 @@ def check_case(case_dir: Path, leg: str, now: float | None = None) -> Verdict:
         state = json.loads(state_path.read_text()) if state_path.exists() else {}
     except ValueError:
         state = {}
-    passes = int(state.get("passes", 0)) if state.get("leg") == leg else 0
+    same_run = state.get("leg") == leg and now >= float(state.get("t", 0.0)) * (1.0 - 1e-9)
+    passes = int(state.get("passes", 0)) if same_run else 0    # rows went back: resumed or cleaned
     passes = passes + 1 if verdict.ok else 0
     _write_atomic(state_path, json.dumps({"leg": leg, "passes": passes, "t": now}))
     if verdict.ok and passes < cfg.consecutive:
         return Verdict(False, f"pass {passes} of {cfg.consecutive}: {verdict.reason}", verdict.numbers)
     if verdict.ok:
+        avg, end = run_window(case_dir)
         _write_atomic(case_dir / f".autostop-{leg}", json.dumps(
-            {"leg": leg, "t": now, "t_plate": t_plate, "reason": verdict.reason,
+            {"leg": leg, "t": now, "t_plate": t_plate, "average_start": avg, "end": end,
+             "reason": verdict.reason,
              "numbers": _clean(verdict.numbers)}, default=_json_default))
     return verdict
 
@@ -431,7 +434,20 @@ def apply_case(case_dir: Path) -> str | None:
         latest = scan(case_dir).latest
         t = float(latest[0]) if latest else 0.0
         avg, end = run_window(case_dir)
+        # the window as it was at the decision: a retry after a part-done rewrite
+        # recomputes from it (all three rewrites set values, so they repeat safely)
+        avg = float(decision.get("average_start", avg))
+        end = float(decision.get("end", end))
         reason = str(decision.get("reason", "")).replace(" ", "_")[:200]
+        t_decided = float(decision.get("t", 0.0))
+        if 0.0 < t < t_decided * (1.0 - 1e-6):
+            # the stop write did not complete: the loads were shown settled (or
+            # precise) at t_decided, not at t; leave the window, let the leg run on
+            line = _log(case_dir, leg=leg, t=f"{t:.12g}", decided=f"{t_decided:.12g}",
+                        action="stop_write_incomplete", reason=reason)
+            os.replace(marker, marker.with_name(marker.name + ".stale"))
+            (case_dir / STATE).unlink(missing_ok=True)
+            return line
         if leg == "startup":
             if t <= 0.0:
                 raise AutostopError(f"startup stop requested but the newest complete time is {t:g}")
@@ -439,9 +455,10 @@ def apply_case(case_dir: Path) -> str | None:
                 line = _log(case_dir, leg=leg, t=f"{t:.12g}", action="none_reached_cap", reason=reason)
             else:
                 new_end = t + (end - avg)
-                _set_first(system / "controlDict.startup", _END_TIME, t)
-                _set_first(system / "controlDict.sampling", _END_TIME, new_end)
+                # controlDict.startup last: it is what run_window reads as the averaging start
                 _set_first(system / "fieldPropertiesDict", _RESET_UNTIL, t)
+                _set_first(system / "controlDict.sampling", _END_TIME, new_end)
+                _set_first(system / "controlDict.startup", _END_TIME, t)
                 line = _log(case_dir, leg=leg, t=f"{t:.12g}", old_average_start=f"{avg:.12g}",
                             new_end=f"{new_end:.12g}", old_end=f"{end:.12g}", reason=reason)
         else:

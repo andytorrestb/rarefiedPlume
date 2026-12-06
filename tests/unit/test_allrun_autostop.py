@@ -167,3 +167,12 @@ def test_check_error_never_stops_run(case):
     assert _log(case) == ""
     assert _window(case) == pytest.approx((avg, end))
     assert len(_solver_dicts(case)) == 2
+
+
+def test_allclean_removes_autostop_files(case):
+    names = ("autostop.log", "log.autostop", ".autostop-state.json", ".autostop-startup",
+             ".autostop-startup.applied", ".autostop-sampling.stale")
+    for n in names:
+        (case.dir / n).write_text("x")
+    subprocess.run(["bash", "./Allclean"], cwd=case.dir, check=True, capture_output=True, timeout=60)
+    assert [n for n in names if (case.dir / n).exists()] == []

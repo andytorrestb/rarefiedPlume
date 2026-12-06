@@ -332,11 +332,65 @@ def test_apply_is_idempotent(case):
 
 
 def test_apply_uses_newest_complete_time(case):
+    """The stop is written at the first step at or after the decision."""
+    _complete_time(case, 0.03)
+    _complete_time(case, 0.0401)
+    _complete_time(case, 0.0402, complete=False)
+    (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.04}))
+    autostop.apply_case(case)
+    assert workflow.run_window(case)[0] == pytest.approx(0.0401)
+
+
+def test_incomplete_stop_write_is_not_applied(case):
+    """The stop write never completed: the newest complete time predates the
+    decision, so the loads were not shown settled there; the window stays."""
+    window = workflow.run_window(case)
     _complete_time(case, 0.03)
     _complete_time(case, 0.04, complete=False)
     (case / ".autostop-startup").write_text(json.dumps({"leg": "startup", "t": 0.04}))
-    autostop.apply_case(case)
-    assert workflow.run_window(case)[0] == pytest.approx(0.03)
+    line = autostop.apply_case(case)
+    assert "stop_write_incomplete" in line
+    assert workflow.run_window(case) == pytest.approx(window)
+    assert not (case / ".autostop-startup").exists()
+    assert (case / ".autostop-startup.stale").exists()
+    assert "stop_write_incomplete" in (case / "autostop.log").read_text()
+
+
+def test_apply_retry_after_partial_rewrite_completes_window(case):
+    """A job killed after the first of the three rewrites: the retry recomputes
+    from the window recorded in the marker and rewrites all three."""
+    avg, end = workflow.run_window(case)
+    _complete_time(case, 0.03)
+    (case / ".autostop-startup").write_text(json.dumps(
+        {"leg": "startup", "t": 0.03, "average_start": avg, "end": end}))
+    autostop._set_first(case / "system" / "controlDict.startup", autostop._END_TIME, 0.03)
+    line = autostop.apply_case(case)
+    assert "none_reached_cap" not in line
+    assert workflow.run_window(case) == pytest.approx((0.03, 0.03 + (end - avg)))
+    text = (case / "system" / "fieldPropertiesDict").read_text()
+    assert float(re.search(r"resetAtOutputUntilTime\s+([^;]+);", text).group(1)) == pytest.approx(0.03)
+
+
+def test_stale_pass_count_resets_when_history_goes_back(case):
+    """A resumed (or re-split, or cleaned) run drops rows past its restart time:
+    a pass recorded on the dropped rows does not count."""
+    t_plate = autostop.plate_transit_s(case)
+    n = int(4 * t_plate / STEP)
+    _write_history(case, n)
+    assert not autostop.check_case(case, "startup").ok            # pass 1 at 4 t_plate
+    _write_history(case, n - 200)                                  # resumed from an earlier write
+    assert not autostop.check_case(case, "startup").ok            # pass 1 again, not 2
+    assert autostop.check_case(case, "startup").ok
+
+
+def test_marker_records_the_window(case):
+    avg, end = workflow.run_window(case)
+    t_plate = autostop.plate_transit_s(case)
+    _write_history(case, int(4 * t_plate / STEP))
+    autostop.check_case(case, "startup")
+    autostop.check_case(case, "startup")
+    marker = json.loads((case / ".autostop-startup").read_text())
+    assert (marker["average_start"], marker["end"]) == pytest.approx((avg, end))
 
 
 def test_apply_refuses_stop_at_time_zero(case):
