@@ -252,3 +252,8 @@ cases/*/results/.family.lock
 cases/plate-diagnostics/pre-autostop/
 cases/plate-diagnostics/results/
 cases/cai2012-virtual-collision/results/
+# plate-unigas-2: generated cases, solver tests and results are run output
+cases/plate-unigas-2/Cases/*/results/
+cases/plate-unigas-2/Tests/
+cases/plate-unigas-2/results/
+cases/plate-unigas-2/*.[oe][0-9]*

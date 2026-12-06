@@ -40,6 +40,7 @@ class PlannedCase:
     x_max_m: float
     n_subdomains: int | None = None     # study.yaml per-Kn override (ranks)
     mesh_walltime: str | None = None    # study.yaml per-Kn override (runMesh.sh)
+    cube_domain: bool = False           # study.yaml domain_aspect: cube
 
 
 @dataclass
@@ -76,7 +77,8 @@ def plan_cases(study: dict, template: dict | None = None) -> list[PlannedCase]:
                 knudsen=float(kn["Kn"]), standoff_over_D=int(zd), standoff_m=standoff,
                 x_max_m=standoff + thickness + behind,
                 n_subdomains=int(kn["n_subdomains"]) if kn.get("n_subdomains") else None,
-                mesh_walltime=str(kn["mesh_walltime"]) if kn.get("mesh_walltime") else None))
+                mesh_walltime=str(kn["mesh_walltime"]) if kn.get("mesh_walltime") else None,
+                cube_domain=study.get("domain_aspect") == "cube"))
     return out
 
 
@@ -121,6 +123,10 @@ def case_config(template: dict, planned: PlannedCase, sizing_cfg: dict,
     cfg["exit"]["knudsen"] = planned.knudsen
     cfg["plate"]["standoff_m"] = planned.standoff_m
     cfg["domain"]["x_max_m"] = planned.x_max_m
+    if planned.cube_domain:     # the quarter domain ~1:1:1: widen y, z to the stand-off length
+        dom = cfg["domain"]
+        side = max(planned.x_max_m, float(dom["y_half_m"]), float(dom["z_half_m"]))
+        dom["y_half_m"] = dom["z_half_m"] = side
     cfg.setdefault("meta", {}).update({
         "case_name": planned.name, "kn_case": planned.kn_name,
         "knudsen": planned.knudsen, "standoff_over_D": planned.standoff_over_D,

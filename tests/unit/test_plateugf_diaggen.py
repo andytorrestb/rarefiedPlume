@@ -131,3 +131,21 @@ def test_autostop_block_copied_to_every_case(generated):
         assert block["precision"] == 0.005
         assert block["min_sampling_plate_transits"] == 3.0
         assert block["enabled"] is True
+
+
+def test_cube_domain_widens_y_and_z_only():
+    from plumetools.plateugf import generation
+    import yaml
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2] / "cases" / "plate-diagnostics" / "baseCase"
+    template = yaml.safe_load((root / "case.yaml").read_text())
+    study = {"kn_cases": [{"name": "Kn1", "Kn": 1.0}], "standoffs_over_D": [25, 400],
+             "domain_aspect": "cube"}
+    near, far = [generation.case_config(template, p, {}) for p in generation.plan_cases(study, template)]
+    d = {k: near["domain"][k] for k in ("x_max_m", "y_half_m", "z_half_m")}
+    assert d == pytest.approx({"x_max_m": 7.0, "y_half_m": 19.07, "z_half_m": 19.07})
+    d = {k: far["domain"][k] for k in ("x_max_m", "y_half_m", "z_half_m")}
+    assert d == pytest.approx({"x_max_m": 82.0, "y_half_m": 82.0, "z_half_m": 82.0})
+    del study["domain_aspect"]
+    plain = generation.case_config(template, generation.plan_cases(study, template)[1], {})
+    assert plain["domain"]["y_half_m"] == 19.07 and plain["domain"]["z_half_m"] == 7.94
