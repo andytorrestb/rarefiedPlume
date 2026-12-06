@@ -492,6 +492,8 @@ def write_outputs(cases: list[PlateCase], skipped: dict[str, str], out_dir: Path
                     + yaml.safe_dump(_metadata(cases, skipped, pivots, out_dir), sort_keys=False),
                     encoding="utf-8")
     written += [meta, out_dir / "pivots.yaml"]
+    from plumetools.plateugf import corrections
+    written += corrections.write(integrated, moments, out_dir, draw_figure=draw)
     if draw:
         from plumetools.plateugf import familyplots
         written += familyplots.draw_all(lines, faces, totals, integrated, moments, out_dir)

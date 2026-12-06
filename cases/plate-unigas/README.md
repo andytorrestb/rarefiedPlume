@@ -86,6 +86,16 @@ reconstructs the newest writes, writes cell centres and volumes, then fills
 | `slice-ncai-{y0,z0}.png`, `slice-nratio-{y0,z0}.png` | the collisionless density (Cai's plume + the plate's re-emitted gas) on the same scale, and simulated ÷ collisionless |
 | `cai_density.yaml` | simulated ÷ collisionless gas (molecules) near the nozzle, mid-plume, before the plate and beside/behind it (fractions of the stand-off) |
 
+`python -m plumetools.plateugf.family` writes the family comparison to
+`results/family/`, including the final data product: **Collisional Flow Correction
+Factor** tables (DSMC ÷ Cai for normal force, shear, heat load and half-span bending
+moment, Kn_e × H/D; cases not yet post-processed show as *pending*) and the plate-quadrant
+centre of pressure (y_cp, z_cp), in `correction_factors.{png,pdf,md,csv}` and
+`centre_of_pressure.csv` (`plumetools/plateugf/corrections.py`). Every production
+case's `Allpost` refreshes it at the end of its post job (serialised with
+`flock` on `results/.family.lock`; a failure there is only a warning), so the
+tables follow the sweep without a separate step.
+
 `python -m plumetools.plateugf family-table Cases` tabulates the comparison
 over every post-processed case (`n front`: the gas before the plate over the
 collisionless). Maps are normalised by the exit static pressure p0 = n0 k T0,
