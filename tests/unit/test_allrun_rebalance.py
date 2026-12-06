@@ -148,6 +148,10 @@ if tool in ("mpirun", "uniGasFoam"):
     previous = times(ranks[0]) if ranks else []
     start = float(previous[-1]) if previous else 0.0
     if mode == "stop":
+        if os.environ.get("STUB_HISTORY"):          # the history the solver would write by now
+            import subprocess
+            subprocess.run([sys.executable, os.environ["STUB_HISTORY"], str(start),
+                            os.environ["STUB_STOP_STEP"]], check=True)
         waited = 0.0
         while entry("system/controlDict", "stopAt") != "writeNow":
             time.sleep(0.05)
@@ -260,7 +264,7 @@ def _env(bin_dir):
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH")]))
     for key in ("FOAM_APPBIN", "FOAM_USER_LIBBIN", "FOAM_SITE_LIBBIN", "FOAM_LIBBIN",
                 "PBS_JOBID", "REBALANCE_HOURS", "STUB_PLAN", "STUB_SPLIT",
-                "STUB_RECONSTRUCT_FAIL"):
+                "STUB_RECONSTRUCT_FAIL", "STUB_HISTORY"):
         env.pop(key, None)
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         env[key] = "1"

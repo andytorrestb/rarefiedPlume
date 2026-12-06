@@ -1,10 +1,11 @@
 """The plate-diagnostics ``Allrun``'s auto-stop, with the stub OpenFOAM tools of
 ``test_allrun_rebalance`` and the real ``python -m plumetools.plateugf autostop``.
 
-A static, settled ``history.dat`` (10 plate transits) is placed before the run,
-so the real check says "stop" for both legs as soon as the leg starts; the stub
-solver's ``stop`` mode then waits for ``stopAt writeNow`` and writes at start +
-``STUB_STOP_STEP``. ``AUTOSTOP_CHECK_S`` shortens the check cadence.
+In ``stop`` mode the stub solver first runs ``STUB_HISTORY``: a settled
+``history.dat`` from 0 to just before its stop time (start + ``STUB_STOP_STEP``,
+0.7 of the startup cap here), as the real solver's history would be when the check
+fires; so the real check says "stop" in both legs and every decision precedes
+its stop write. ``AUTOSTOP_CHECK_S`` shortens the check cadence.
 
 Spec: docs/superpowers/specs/2026-12-06-run-autostop-design.md (§4.2).
 """
@@ -20,11 +21,14 @@ import numpy as np
 import pytest
 import yaml
 
-from test_allrun_rebalance import REPO, STOP_STEP, Family, _env, _make_case, foam_value, name
+from test_allrun_rebalance import REPO, Family, _env, _make_case, foam_value, name
 
 # named "plate": _make_case gives the plate families 0/decompositionWeight
 DIAG = Family("plate", REPO / "cases" / "plate-diagnostics", "Kn100_zD25")
 CHECK_S = "0.2"
+STOP_FRACTION = 0.7                 # stop step, as a fraction of the startup cap (~1.5 plate transits)
+MINIMA = dict(min_startup_plate_transits=0.5, settled_window_plate_transits=0.5,
+              min_sampling_plate_transits=0.5)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash Allrun")
 
@@ -47,23 +51,28 @@ def generated(tmp_path_factory):
     return DIAG, case
 
 
-def _settled_history(case_dir: Path) -> None:
-    from plumetools.plateugf import autostop, diagio
-    t_plate = autostop.plate_transit_s(case_dir)
-    step = t_plate / 1000.0
-    n = 10_000
-    rng = np.random.default_rng(7)
-    seg = case_dir / "postProcessing" / "plateDiagnostics" / "0"
-    seg.mkdir(parents=True, exist_ok=True)
-    lines = ["# plateDiagnostics history v2", "# wallPatch plate",
-             "# columns " + " ".join(diagio.HISTORY_COLUMNS_V2), "# kinds -", "# units -"]
-    for i in range(n):
-        row = dict.fromkeys(diagio.HISTORY_COLUMNS_V2, 0.0)
-        row.update(step=i + 1, t=(i + 1) * step, dt=step, mInj=1e-9, nParcels=1e5)
-        for col in ("Fx", "ShearAbsUp", "Q", "MHalfY"):
-            row[col] = 1.0 + rng.normal(0.0, 0.002)
-        lines.append(" ".join(f"{row[c]:.10g}" for c in diagio.HISTORY_COLUMNS_V2))
-    (seg / "history.dat").write_text("\n".join(lines) + "\n")
+HISTORY_SCRIPT = """
+import sys
+from pathlib import Path
+import numpy as np
+from plumetools.plateugf import autostop, diagio
+start, step_s = float(sys.argv[1]), float(sys.argv[2])
+t_plate = autostop.plate_transit_s(Path("."))
+step = t_plate / 1000.0
+n = int(0.95 * (start + step_s) / step)
+rng = np.random.default_rng(7)
+seg = Path("postProcessing/plateDiagnostics/0")
+seg.mkdir(parents=True, exist_ok=True)
+lines = ["# plateDiagnostics history v2", "# wallPatch plate",
+         "# columns " + " ".join(diagio.HISTORY_COLUMNS_V2), "# kinds -", "# units -"]
+for i in range(n):
+    row = dict.fromkeys(diagio.HISTORY_COLUMNS_V2, 0.0)
+    row.update(step=i + 1, t=(i + 1) * step, dt=step, mInj=1e-9, nParcels=1e5)
+    for col in ("Fx", "ShearAbsUp", "Q", "MHalfY"):
+        row[col] = 1.0 + rng.normal(0.0, 0.002)
+    lines.append(" ".join(f"{row[c]:.10g}" for c in diagio.HISTORY_COLUMNS_V2))
+(seg / "history.dat").write_text("\\n".join(lines) + "\\n")
+"""
 
 
 def _autostop(case, **values) -> None:
@@ -77,7 +86,12 @@ def _autostop(case, **values) -> None:
 def case(generated, tmp_path):
     family, source = generated
     c = _make_case((family, source), tmp_path)
-    _settled_history(c.dir)
+    from plumetools.plateugf.workflow import run_window
+    _autostop(c, **MINIMA)
+    script = c.stub_dir / "history.py"
+    script.write_text(HISTORY_SCRIPT)
+    c.env["STUB_HISTORY"] = str(script)
+    c.env["STUB_STOP_STEP"] = str(STOP_FRACTION * run_window(c.dir)[0])
     c.env["AUTOSTOP_CHECK_S"] = CHECK_S
     return c
 
@@ -105,7 +119,7 @@ def test_startup_autostop_moves_window_and_runs_sampling(case):
     dicts = _solver_dicts(case)
     assert len(dicts) == 2
     assert "leg=startup" in _log(case) and "leg=sampling" not in _log(case)
-    t_s = float(name(STOP_STEP))
+    t_s = float(name(float(case.env["STUB_STOP_STEP"])))
     assert float(foam_value(dicts[1], "endTime")) == pytest.approx(t_s + (end - avg))
     assert _window(case)[0] == pytest.approx(t_s)
 
@@ -160,7 +174,7 @@ def test_autostop_wins_over_rebalance(case):
 
 def test_check_error_never_stops_run(case):
     import shutil
-    shutil.rmtree(case.dir / "postProcessing")                  # no history: check exits 2
+    shutil.rmtree(case.dir / "postProcessing", ignore_errors=True)  # no history: check exits 2
     avg, end = _window(case)
     result = case.run(timeout=120, STUB_PLAN="end:50,50")
     assert result.returncode == 0, result.stdout + result.stderr
