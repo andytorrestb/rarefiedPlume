@@ -92,3 +92,43 @@ def test_loads_vs_time_nan_sem(tmp_path, monkeypatch):
             v["sem"], v["converged_t"] = None, None
     path, _ = _figure(tmp_path, monkeypatch, nan)
     assert path == tmp_path / "l.png"
+
+
+def _family(tmp_path):
+    import shutil
+    out = _compare(tmp_path / "src")
+    root = tmp_path / "res"
+    for name, transit in (("Kn100", 0.5), ("Kn0p01", 0.4), ("Kn10", None)):
+        shutil.copytree(out, root / name)
+        s = json.loads((root / name / "summary.json").read_text())
+        s["window"]["t_transit"] = transit
+        (root / name / "summary.json").write_text(json.dumps(s))
+    shutil.copytree(out, root / "Kn1")
+    b = pd.read_csv(root / "Kn1" / "history_binned.csv").drop(columns="running_mean")
+    b.to_csv(root / "Kn1" / "history_binned.csv", index=False)
+    return root
+
+
+def test_load_family_orders_and_skips(tmp_path, capsys):
+    from plumetools.plateugf import loadstime
+    cases = loadstime.load_family(_family(tmp_path))
+    assert list(cases) == ["Kn0p01", "Kn100"]
+    assert cases["Kn100"]["kn"] == 100.0
+    printed = capsys.readouterr().out
+    assert "Kn1:" in printed and "Kn10:" in printed
+
+
+def test_loads_time_family_written(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots, loadstime
+    cases = loadstime.load_family(_family(tmp_path))
+    path = diagplots.loads_time_family(cases, tmp_path / "f" / "loads-time-family.png")
+    assert path.stat().st_size > 0 and path.with_suffix(".pdf").stat().st_size > 0
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, p: figs.append(fig) or p)
+    diagplots.loads_time_family(cases, tmp_path / "g.png")
+    assert len(figs[0].axes) == 4
+
+
+def test_loads_time_family_none(tmp_path):
+    from plumetools.plateugf import diagplots
+    assert diagplots.loads_time_family({}, tmp_path / "n.png") is None

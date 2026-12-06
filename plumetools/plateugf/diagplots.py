@@ -797,3 +797,39 @@ def loads_vs_time(binned: pd.DataFrame, summary: dict, out: Path) -> Path:
     fig.suptitle("Plate loads vs time (plate run): steady state and convergence")
     fig.tight_layout()
     return _save(fig, out)
+
+
+def loads_time_family(cases: dict, out: Path) -> Path | None:
+    """Each plate load of every Kn case over its steady mean against t/t_transit
+    (block means thin, running means thick, settling time as a dot); None when
+    there is no case."""
+    if not cases:
+        return None
+    from plumetools.cai2012ugf.familyplots import kn_colour, kn_text
+    fig, axes = plt.subplots(len(LOAD_ROWS), 1, figsize=(7.5, 2.2 * len(LOAD_ROWS)), sharex=True,
+                             squeeze=False)
+    for ax, (load, (label, _)) in zip(axes[:, 0], LOAD_ROWS.items()):
+        for name, c in cases.items():
+            s = c["summary"]["loads"].get(load, {})
+            mean, settle = _num(s.get("mean")), _num(s.get("settle_t"))
+            if not _finite(mean) or mean == 0:
+                continue
+            transit = float(c["summary"]["window"]["t_transit"])
+            d = c["binned"][c["binned"]["load"] == load].sort_values("t_end")
+            x = d["t_end"].to_numpy(float) / transit
+            colour = kn_colour(c["kn"])
+            ax.plot(x, d["mean"] / mean, color=colour, lw=0.6, alpha=0.55)
+            ax.plot(x, d["running_mean"] / mean, color=colour, lw=1.8, label=kn_text(c["kn"]))
+            if _finite(settle):
+                ax.plot([settle / transit], [1.0], "o", color=colour, ms=5, mec="k", mew=0.5)
+        ax.axhline(1.0, color="k", lw=0.6)
+        ax.set_ylabel(f"{label.split(' [')[0]} / steady")
+    axes[-1, 0].set_xlabel(r"$t/t_{\rm transit}$")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    handles += [Line2D([], [], color="0.4", lw=0.6, label="block mean"),
+                Line2D([], [], color="0.4", lw=1.8, label="running mean (from settling)"),
+                Line2D([], [], color="0.4", marker="o", ls="", mec="k", label="settling time")]
+    axes[0, 0].legend(handles=handles, fontsize=7, loc="lower right")
+    fig.suptitle("Plate loads over their steady means: how many transits to settle")
+    fig.tight_layout()
+    return _save(fig, out)
