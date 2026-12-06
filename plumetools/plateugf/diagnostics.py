@@ -716,6 +716,7 @@ def compare(free_dir: Path, plate_dir: Path, out_dir: Path, *, figures: bool = T
                                    (diagplots.sphere_quarters, "sphere-quarters")):
                     draw(spheres["maps_all"]["free"], spheres["maps_all"]["plate"], geom, key,
                          out_dir / f"{stem}-{key}.png")
+        diagplots.loads_vs_time(binned, _clean(summary), out_dir / "loads-vs-time.png")
         diagplots.spanwise_cumulative(span_df, span, out_dir / "spanwise-cumulative.png")
         diagplots.plate_budget(cap, heat, out_dir / "plate-budget.png", first=first)
     return path

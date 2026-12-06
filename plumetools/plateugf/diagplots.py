@@ -24,6 +24,10 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
     ray-profiles          n, U_r, U_theta, U_perp, alpha, T along rays from the
                           nozzle at fixed theta, free twin, plate case and Cai
     ray-family            the ray profiles of every Kn case over Cai's (y-plane)
+    loads-vs-time         each plate load vs time: block and running means, settling
+                          time, steady mean +/- 2 SEM, Cai; and its convergence
+    loads-time-family     every Kn case's plate loads over their steady means vs
+                          t/t_transit
     sphere-family         n, U_r, T over Cai's against theta on each sphere, every
                           Kn case (plate solid, free dashed)
 
@@ -706,4 +710,90 @@ def ray_family(cases: dict, out: Path) -> Path | None:
                   Line2D([], [], color="0.3", ls="--", label="free twin"),
                   Line2D([], [], color=CAI, ls=":", label="Cai")])
     fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
+    return _save(fig, out)
+
+
+#: Plate loads followed in time (``diagnostics.LOADS`` order): label, Cai's value
+#: in summary.json as a key path (None: no Cai reference for that load).
+LOAD_ROWS = {
+    "Fx": (r"$F_x$ [N]", None),
+    "ShearAbsUp": (r"$\int|\tau|\,dA$, upstream [N]", ("shear", "shear_abs_cai")),
+    "Q": (r"$Q$ [W]", ("heat_budget", "Q_cai")),
+    "MHalfY": (r"$M_{\rm half,y}$ [N m]", ("spanwise", "y", "M_half_cai")),
+}
+CONV_FLOOR = 1e-6
+
+
+def _num(v) -> float:
+    return float(v) if v is not None and _finite(float(v)) else math.nan
+
+
+def _dig(d: dict, path) -> float:
+    for key in path or ():
+        if not isinstance(d, dict) or key not in d:
+            return math.nan
+        d = d[key]
+    return _num(d) if path else math.nan
+
+
+def loads_vs_time(binned: pd.DataFrame, summary: dict, out: Path) -> Path:
+    """Each plate load against time (left: block means, running mean from the
+    settling time, steady mean ± 2 SEM, Cai) and its convergence (right:
+    |running / steady − 1| against 2 SEM / |mean|)."""
+    window = summary.get("window", {})
+    t_start = _num(window.get("average_start_plate"))
+    transit = _num(window.get("t_transit"))
+    fig, axes = plt.subplots(len(LOAD_ROWS), 2, figsize=(10.0, 2.3 * len(LOAD_ROWS)), sharex=True,
+                             squeeze=False)
+    for i, (load, (label, cai_path)) in enumerate(LOAD_ROWS.items()):
+        ax, cx = axes[i]
+        d = binned[binned["load"] == load].sort_values("t_end")
+        s = summary.get("loads", {}).get(load, {})
+        mean, sem, settle, conv = (_num(s.get(k)) for k in ("mean", "sem", "settle_t", "converged_t"))
+        t = d["t_end"].to_numpy(float)
+        if _finite(t_start) and t_start > 0:
+            for a in (ax, cx):
+                a.axvspan(0.0, t_start, color="0.92", lw=0, label="startup" if a is ax else None)
+        ax.plot(t, d["mean"], color=PLATE, lw=0.6, alpha=0.6, label="block mean")
+        ax.plot(t, d["running_mean"], color=PLATE, lw=1.8, label="running mean (from settling)")
+        if _finite(settle):
+            for a in (ax, cx):
+                a.axvline(settle, color="0.3", ls=":", lw=1.0, label="settling time" if a is ax else None)
+        if _finite(mean) and _finite(sem):
+            ax.fill_between([settle if _finite(settle) else t[0], t[-1]], mean - 2 * sem, mean + 2 * sem,
+                            color=PLATE, alpha=0.25, lw=0, label=r"steady mean $\pm 2$ SEM")
+        cai = _dig(summary, cai_path)
+        if _finite(cai):
+            ax.axhline(cai, color=CAI, ls="--", lw=1.0, label="Cai (collisionless)")
+        ax.set_ylabel(label)
+        flags = s.get("flags") or []
+        if flags:
+            ax.text(0.99, 0.04, ", ".join(flags), transform=ax.transAxes, ha="right", va="bottom",
+                    fontsize=7, color="#B00000")
+        if _finite(mean) and mean != 0:
+            rel = np.clip(np.abs(d["running_mean"].to_numpy(float) / mean - 1.0), CONV_FLOOR, None)
+            cx.plot(t, rel, color=PLATE, lw=1.4, label=r"$|\bar F(t)/\bar F_\infty - 1|$")
+            if _finite(sem):
+                cx.axhline(2 * sem / abs(mean), color="0.3", ls="--", lw=1.0, label=r"$2\,$SEM$/|\bar F_\infty|$")
+        cx.set_yscale("log")
+        if _finite(conv):
+            cx.axvline(conv, color="#009E73", lw=1.2, label="converged")
+            cx.text(conv, 0.96, f" {conv:.4g} s", transform=cx.get_xaxis_transform(), color="#009E73",
+                    fontsize=7, ha="left", va="top")
+        cx.set_ylabel("relative change")
+    for col, loc in ((0, "best"), (1, "lower left")):
+        seen = {}
+        for a in axes[:, col]:
+            for h, lab in zip(*a.get_legend_handles_labels()):
+                seen.setdefault(lab, h)
+        axes[0][col].legend(seen.values(), seen.keys(), fontsize=7, loc=loc)
+    for a in axes[-1]:
+        a.set_xlabel(r"$t$ [s]")
+    if _finite(transit) and transit > 0:
+        for a in axes[0]:
+            top = a.secondary_xaxis("top", functions=(lambda x: x / transit, lambda x: x * transit))
+            top.set_label("transits")
+            top.set_xlabel(r"$t/t_{\rm transit}$")
+    fig.suptitle("Plate loads vs time (plate run): steady state and convergence")
+    fig.tight_layout()
     return _save(fig, out)

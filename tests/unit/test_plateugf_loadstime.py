@@ -59,3 +59,36 @@ def test_compare_writes_running_and_converged(tmp_path):
         assert last == pytest.approx(summary["loads"][load]["mean"], rel=1e-9)
         assert "converged_t" in summary["loads"][load]
     assert "t_transit" in summary["window"]
+
+
+def test_loads_vs_time_written(tmp_path):
+    out = _compare(tmp_path, figures=True)
+    for ext in ("png", "pdf"):
+        assert (out / f"loads-vs-time.{ext}").stat().st_size > 0
+
+
+def _figure(tmp_path, monkeypatch, edit=None):
+    from plumetools.plateugf import diagplots
+    out = _compare(tmp_path)
+    summary = json.loads((out / "summary.json").read_text())
+    if edit:
+        edit(summary)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, path: figs.append(fig) or path)
+    path = diagplots.loads_vs_time(pd.read_csv(out / "history_binned.csv"), summary, tmp_path / "l.png")
+    return path, figs[0]
+
+
+def test_loads_vs_time_layout(tmp_path, monkeypatch):
+    _, fig = _figure(tmp_path, monkeypatch)
+    axes = [a for a in fig.axes if a.get_label() != "transits"]
+    assert len(axes) == 8
+    assert all(a.get_yscale() == "log" for a in axes[1::2])
+
+
+def test_loads_vs_time_nan_sem(tmp_path, monkeypatch):
+    def nan(summary):
+        for v in summary["loads"].values():
+            v["sem"], v["converged_t"] = None, None
+    path, _ = _figure(tmp_path, monkeypatch, nan)
+    assert path == tmp_path / "l.png"
