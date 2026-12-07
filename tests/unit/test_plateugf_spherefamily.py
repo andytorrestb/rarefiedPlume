@@ -203,8 +203,10 @@ def test_ray_family_written(tmp_path):
     _write_rays(_write_case(tmp_path, "Kn100"))
     _write_rays(_write_case(tmp_path, "Kn0p01"), factor=0.7)
     sfam.write(tmp_path)
-    assert (tmp_path / "family" / "ray-family.png").stat().st_size > 0
-    assert (tmp_path / "family" / "ray-family.pdf").stat().st_size > 0
+    for kind in ("plate", "free"):
+        assert (tmp_path / "family" / f"ray-family-{kind}.png").stat().st_size > 0
+        assert (tmp_path / "family" / f"ray-family-{kind}.pdf").stat().st_size > 0
+    assert not (tmp_path / "family" / "ray-family.png").exists()
 
 
 def test_ray_family_skips_old(tmp_path, capsys):
@@ -212,7 +214,7 @@ def test_ray_family_skips_old(tmp_path, capsys):
     _write_rays(_write_case(tmp_path, "Kn100"))
     _write_case(tmp_path, "Kn0p01")
     sfam.write(tmp_path)
-    assert (tmp_path / "family" / "ray-family.png").stat().st_size > 0
+    assert (tmp_path / "family" / "ray-family-plate.png").stat().st_size > 0
     assert "ray_profiles.csv" in capsys.readouterr().out
 
 
@@ -222,7 +224,7 @@ def test_ray_family_none(tmp_path):
     assert diagplots.ray_family(sfam.load(tmp_path), tmp_path / "r.png") is None
     sfam.write(tmp_path)
     assert (tmp_path / "family" / "sphere-family.png").exists()
-    assert not (tmp_path / "family" / "ray-family.png").exists()
+    assert not list((tmp_path / "family").glob("ray-family*.png"))
 
 
 def test_ray_family_rows_share_y(tmp_path, monkeypatch):
@@ -235,3 +237,40 @@ def test_ray_family_rows_share_y(tmp_path, monkeypatch):
     axes = np.array(figs[0].axes).reshape(-1, 2)
     for row in axes:
         assert row[0].get_ylim() == row[1].get_ylim()
+
+
+def test_ray_family_one_kind_per_figure(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_rays(_write_case(tmp_path, "Kn100"))
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.ray_family(sfam.load(tmp_path), tmp_path / "r.png", kind="free")
+    lines = [l for ax in figs[0].axes for l in ax.get_lines() if l.get_linestyle() != ":"]
+    assert lines and {l.get_linestyle() for l in lines} == {"-"}
+    assert len(lines) == len(figs[0].axes)            # one Kn case: one curve per panel
+
+
+def test_ray_family_raw_plots_values_and_cai_in_units(tmp_path, monkeypatch):
+    import pandas as pd
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_rays(_write_case(tmp_path, "Kn100"))
+    cases = sfam.load(tmp_path)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.ray_family(cases, tmp_path / "r.png", kind="plate", raw=True)
+    ax = figs[0].axes[0]                                   # n, first ray
+    solid = [l for l in ax.get_lines() if l.get_linestyle() == "-"]
+    dotted = [l for l in ax.get_lines() if l.get_linestyle() == ":"]
+    rays = cases["Kn100"]["rays"]
+    theta = sorted(rays["theta"].unique())[0]
+    d = rays[(rays["case"] == "plate") & (rays["theta"] == theta) & (rays["plane"] == "y")]
+    assert np.allclose(solid[0].get_ydata(), d["n"]) and np.allclose(dotted[0].get_ydata(), d["n_cai"])
+    assert "^{-3}" in ax.get_ylabel()
+
+
+def test_ray_family_raw_files_written(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_rays(_write_case(tmp_path, "Kn100"))
+    sfam.write(tmp_path)
+    for kind in ("plate", "free"):
+        assert (tmp_path / "family" / f"ray-family-{kind}-raw.png").stat().st_size > 0

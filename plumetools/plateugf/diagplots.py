@@ -23,7 +23,7 @@ each is written as PNG (300 dpi) and PDF in the repository's figure style
     sphere-quarters-<field>  each sphere alone, the modelled quarter only
     ray-profiles          n, U_r, U_theta, U_perp, alpha, T along rays from the
                           nozzle at fixed theta, free twin, plate case and Cai
-    ray-family            the ray profiles of every Kn case over Cai's (y-plane)
+    ray-family-plate/-free  the ray profiles of every Kn case over Cai's (y-plane), one per kind
     loads-vs-time         each plate load vs time: block and running means, settling
                           time, steady mean +/- 2 SEM, Cai; and its convergence
     loads-time-family     every Kn case's plate loads over their steady means vs
@@ -666,16 +666,26 @@ def ray_profiles(free: pd.DataFrame, plate: pd.DataFrame, geom: dict, out: Path)
     return _save(fig, out)
 
 
-def ray_family(cases: dict, out: Path) -> Path | None:
+#: ray-family rows in units: key, label, log axis, reference (None: Cai per Kn).
+RAW_ROWS = (("n", r"$n$ [m$^{-3}$]", True, None),
+            ("U_r", r"$U_r$ [m/s]", False, None),
+            ("U_perp", r"$U_\perp$ [m/s]", False, None),
+            ("alpha", r"$\alpha$ [deg]", False, None),
+            ("T", r"$T_{tr}$ [K]", True, None))
+
+
+def ray_family(cases: dict, out: Path, kind: str = "plate", raw: bool = False) -> Path | None:
     """The ray profiles of every Kn case on one figure: columns the rays, rows n,
     U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, against R (log), one y scale
     per row; y-plane; one
-    colour per Kn, plate solid, free dashed; dotted = Cai. None (nothing written)
+    colour per Kn, one ``kind`` per figure ("plate" or "free"); dotted = Cai.
+    ``raw``: the values in their units (n, U_r, U_⊥, α, T), each Kn's Cai profile
+    dotted in its colour. None (nothing written)
     when no case has ray profiles."""
     have = {n: c for n, c in cases.items() if c.get("rays") is not None}
     if not have:
         return None
-    rows = [r for r in FAMILY_ROWS if r[0] != "flux"]
+    rows = RAW_ROWS if raw else [r for r in FAMILY_ROWS if r[0] != "flux"]
     thetas = sorted({float(t) for c in have.values() for t in c["rays"]["theta"].unique()})
     kns = np.log10([c["kn"] for c in have.values()])
     span = (kns.max() - kns.min()) or 1.0
@@ -685,10 +695,14 @@ def ray_family(cases: dict, out: Path) -> Path | None:
     for name, c in have.items():
         rays = c["rays"]
         for j, theta in enumerate(thetas):
-            for kind, ls in (("plate", "-"), ("free", "--")):
+            for ls in ("-",):
                 d = rays[(rays["case"] == kind) & (rays["theta"] == theta) & (rays["plane"] == "y")]
                 for i, (key, _, _, _) in enumerate(rows):
                     if key not in d or f"{key}_cai" not in d:
+                        continue
+                    if raw:
+                        axes[i, j].plot(d["R"], d[key], color=colours[name], ls="-", lw=1.1)
+                        axes[i, j].plot(d["R"], d[f"{key}_cai"], color=colours[name], ls=":", lw=1.0)
                         continue
                     with np.errstate(divide="ignore", invalid="ignore"):
                         y = (d[key] - d[f"{key}_cai"]) if key == "alpha" else d[key] / d[f"{key}_cai"]
@@ -699,17 +713,17 @@ def ray_family(cases: dict, out: Path) -> Path | None:
         axes[-1, j].set_xlabel("R [m]")
         for i, (_, label, log, ref) in enumerate(rows):
             _ray_axis(axes[i, j])
-            axes[i, j].axhline(ref, color=CAI, lw=0.7, ls=":")
+            if ref is not None:
+                axes[i, j].axhline(ref, color=CAI, lw=0.7, ls=":")
             if log:
                 axes[i, j].set_yscale("log")
             if j == 0:
                 axes[i, j].set_ylabel(label, fontsize=8)
     handles = ([Line2D([], [], color=colours[n], label=n.replace("Kn", "Kn = ").replace("p", "."))
                 for n in have]
-               + [Line2D([], [], color="0.3", ls="-", label="plate"),
-                  Line2D([], [], color="0.3", ls="--", label="free twin"),
-                  Line2D([], [], color=CAI, ls=":", label="Cai")])
-    fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False)
+               + [Line2D([], [], color=CAI, ls=":", label="Cai (same colour)" if raw else "Cai")])
+    fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), fontsize=7, frameon=False,
+               title="plate cases" if kind == "plate" else "free twins (no plate)", title_fontsize=8)
     return _save(fig, out)
 
 

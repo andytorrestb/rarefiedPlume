@@ -149,7 +149,7 @@ Across the compared cases, `runCompare.sh` then writes
 | file | content |
 |---|---|
 | `sphere-family.png/.pdf` | against θ on each sphere: n, U_r, U_⊥ over Cai's, α − α_Cai, T over Cai's, and the outward mass flux per steradian over Cai's; one colour per Kn, plate solid, free dashed |
-| `ray-family.png/.pdf` | the ray profiles of every Kn over Cai's (α as a difference), y-plane; cases compared before the rays are left out |
+| `ray-family-plate.png/.pdf`, `ray-family-free.png/.pdf` (`-raw`: the same in units, Cai dotted per Kn) | plate cases and free twins on separate figures: the ray profiles of every Kn over Cai's (α as a difference), y-plane; cases compared before the rays are left out |
 | `loads-time-family.png/.pdf` | every Kn's plate loads over their steady means against t/t_transit (block means thin, running means thick, settling time as a dot): how many transits each Kn needs; cases compared before loads-vs-time are left out |
 | `sphere_family.csv` | per Kn and radius: `rms_ln_free` (Cai-mass-flux-weighted RMS of ln(n_free/n_Cai): collisions), `theta10` (smallest θ with n_plate/n_free > 1.1: reach of the plate), `backflow` (inward/outward mass flow, plate case), `ur_axis_ratio` (U_r plate/free on the axis), `theta50_*`/`theta90_*` (angles holding 50/90 % of the outward mass flow; free, plate, Cai), `alpha_free` (Cai-flux-weighted mean α_free − α_Cai) |
 

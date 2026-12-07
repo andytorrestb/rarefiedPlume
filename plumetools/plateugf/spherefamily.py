@@ -125,7 +125,8 @@ def metrics(case: dict) -> pd.DataFrame:
 
 
 def write(results_dir: Path, out_dir: Path | None = None) -> Path:
-    """``sphere_family.csv``, ``sphere-family.png``, ``ray-family.png`` and
+    """``sphere_family.csv``, ``sphere-family.png``, ``ray-family-plate.png``,
+    ``ray-family-free.png`` and
     ``loads-time-family.png`` in ``results_dir/family``
     (or ``out_dir``); the CSV path. FileNotFoundError when no case is complete."""
     from plumetools.plateugf import diagplots
@@ -139,7 +140,9 @@ def write(results_dir: Path, out_dir: Path | None = None) -> Path:
     csv = out_dir / "sphere_family.csv"
     table.to_csv(csv, index=False)
     diagplots.sphere_family(cases, out_dir / "sphere-family.png")
-    diagplots.ray_family(cases, out_dir / "ray-family.png")
+    for kind in ("plate", "free"):
+        diagplots.ray_family(cases, out_dir / f"ray-family-{kind}.png", kind=kind)
+        diagplots.ray_family(cases, out_dir / f"ray-family-{kind}-raw.png", kind=kind, raw=True)
     from plumetools.plateugf import loadstime
     diagplots.loads_time_family(loadstime.load_family(results_dir), out_dir / "loads-time-family.png")
     return csv

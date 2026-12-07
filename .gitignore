@@ -257,3 +257,4 @@ cases/plate-unigas-2/Cases/*/results/
 cases/plate-unigas-2/Tests/
 cases/plate-unigas-2/results/
 cases/plate-unigas-2/*.[oe][0-9]*
+cases/plate-unigas-2/Cases/*/*.foam
