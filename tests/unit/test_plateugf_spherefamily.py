@@ -121,7 +121,7 @@ def test_write_outputs(tmp_path):
     assert csv == tmp_path / "family" / "sphere_family.csv"
     df = pd.read_csv(csv)
     assert len(df) == 4 and list(df["kn"].unique()) == [0.01, 100.0]
-    assert (tmp_path / "family" / "sphere-family.png").stat().st_size > 0
+    assert (tmp_path / "family" / "sphere-family-plate.png").stat().st_size > 0
 
 
 def test_cli_family_empty_exits_2(tmp_path):
@@ -160,7 +160,7 @@ def test_family_old_csv(tmp_path):
     csv = sfam.write(tmp_path)
     df = pd.read_csv(csv)
     assert df["alpha_free"].isna().all()
-    assert (tmp_path / "family" / "sphere-family.png").stat().st_size > 0
+    assert (tmp_path / "family" / "sphere-family-plate.png").stat().st_size > 0
 
 
 def test_family_figure_rows(tmp_path, monkeypatch):
@@ -223,7 +223,7 @@ def test_ray_family_none(tmp_path):
     _write_case(tmp_path, "Kn100")
     assert diagplots.ray_family(sfam.load(tmp_path), tmp_path / "r.png") is None
     sfam.write(tmp_path)
-    assert (tmp_path / "family" / "sphere-family.png").exists()
+    assert (tmp_path / "family" / "sphere-family-plate.png").exists()
     assert not list((tmp_path / "family").glob("ray-family*.png"))
 
 
@@ -274,3 +274,30 @@ def test_ray_family_raw_files_written(tmp_path):
     sfam.write(tmp_path)
     for kind in ("plate", "free"):
         assert (tmp_path / "family" / f"ray-family-{kind}-raw.png").stat().st_size > 0
+
+
+def test_sphere_family_split_and_raw_files(tmp_path):
+    from plumetools.plateugf import spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    sfam.write(tmp_path)
+    for name in ("plate", "free", "plate-raw", "free-raw"):
+        assert (tmp_path / "family" / f"sphere-family-{name}.png").stat().st_size > 0
+    assert not (tmp_path / "family" / "sphere-family.png").exists()
+
+
+def test_sphere_family_raw_one_kind(tmp_path, monkeypatch):
+    from plumetools.plateugf import diagplots, spherefamily as sfam
+    _write_case(tmp_path, "Kn100")
+    cases = sfam.load(tmp_path)
+    figs = []
+    monkeypatch.setattr(diagplots, "_save", lambda fig, out: figs.append(fig) or out)
+    diagplots.sphere_family(cases, tmp_path / "f.png", kind="free", raw=True)
+    ax = figs[0].axes[0]
+    solid = [l for l in ax.get_lines() if l.get_linestyle() == "-"]
+    dotted = [l for l in ax.get_lines() if l.get_linestyle() == ":"]
+    prof = cases["Kn100"]["profiles"]
+    R = sorted(prof["radius"].unique())[0]
+    d = prof[(prof["case"] == "free") & (prof["radius"] == R)].sort_values("theta")
+    assert len(solid) == 1 and np.allclose(solid[0].get_ydata(), d["n"])
+    assert np.allclose(dotted[0].get_ydata(), d["n_cai"])
+    assert "^{-3}" in ax.get_ylabel()

@@ -125,7 +125,7 @@ def metrics(case: dict) -> pd.DataFrame:
 
 
 def write(results_dir: Path, out_dir: Path | None = None) -> Path:
-    """``sphere_family.csv``, ``sphere-family.png``, ``ray-family-plate.png``,
+    """``sphere_family.csv``, ``sphere-family-{plate,free}[-raw].png``, ``ray-family-plate.png``,
     ``ray-family-free.png`` and
     ``loads-time-family.png`` in ``results_dir/family``
     (or ``out_dir``); the CSV path. FileNotFoundError when no case is complete."""
@@ -139,7 +139,9 @@ def write(results_dir: Path, out_dir: Path | None = None) -> Path:
     table = pd.concat([metrics(c).assign(case=name) for name, c in cases.items()], ignore_index=True)
     csv = out_dir / "sphere_family.csv"
     table.to_csv(csv, index=False)
-    diagplots.sphere_family(cases, out_dir / "sphere-family.png")
+    for kind in ("plate", "free"):
+        diagplots.sphere_family(cases, out_dir / f"sphere-family-{kind}.png", kind=kind)
+        diagplots.sphere_family(cases, out_dir / f"sphere-family-{kind}-raw.png", kind=kind, raw=True)
     for kind in ("plate", "free"):
         diagplots.ray_family(cases, out_dir / f"ray-family-{kind}.png", kind=kind)
         diagplots.ray_family(cases, out_dir / f"ray-family-{kind}-raw.png", kind=kind, raw=True)
