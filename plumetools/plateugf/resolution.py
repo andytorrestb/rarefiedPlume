@@ -17,7 +17,9 @@ The criterion depends on the cell's collision model (``uniGasCollisionModelId``)
 * **The split itself:** the solver's ``KnGLL`` is smoothed and time-averaged,
   so a coarse cell can hide a steep gradient and be made USP. Kn_GLL is
   recomputed here from the long-time sampled means, without smoothing; a USP
-  cell above ``breakdown_max`` is flagged.
+  cell above ``breakdown_max`` is flagged. The solver also time-averages and
+  refines its split, so the flag over-counts near the threshold: read it with
+  the ``kn_gll_sampled`` and ``kn_gll_solver`` distributions beside it.
 
 Gradients use the solver's stencil (``localKnudsen.C``): per cell, the largest
 ``|dQ| / |dc|`` over its face neighbours. A pair is skipped unless both cells
@@ -114,7 +116,10 @@ def assess_arrays(fields: dict, *, n0: float, limits: dict, regions: dict) -> di
     effective = effective_spacing_over_mfp(extents, fields["sub_cell_levels"], particles, mfp)
     max_rel = np.fmax.reduce(rel, axis=1)
     gradient = extents.max(axis=1) * max_rel
-    split = usp & (np.where(np.isfinite(max_rel), mfp * max_rel, 0.0) > limits["breakdown_max"])
+    kn_sampled = np.where(np.isfinite(max_rel), mfp * max_rel, np.nan)
+    split = usp & (np.nan_to_num(kn_sampled) > limits["breakdown_max"])
+    kn_solver = fields.get("kn_gll")
+    kn_solver = None if kn_solver is None else np.asarray(kn_solver, dtype=float)
     mct_ok = np.isfinite(mct) & (mct < SENTINEL)
     above_floor = density / float(n0) >= float(limits["occupancy_floor_n_over_n0"])
     wall_ratio = extents[:, 0] / np.where(mfp_ok, mfp, np.nan)
@@ -143,6 +148,12 @@ def assess_arrays(fields: dict, *, n0: float, limits: dict, regions: dict) -> di
                 "split_flagged": int((mask & split).sum()),
                 "split_flagged_fraction": (float((mask & split).sum() / u.sum())
                                            if u.any() else None),
+                # The flag compares an unsmoothed long-time Kn_GLL with breakdown_max;
+                # the solver decides on a smoothed, time-averaged, refined one, so
+                # both distributions are given to show how marginal the excess is.
+                "kn_gll_sampled": _stats(kn_sampled[u], limits["breakdown_max"]),
+                "kn_gll_solver": (None if kn_solver is None
+                                  else _stats(kn_solver[u], limits["breakdown_max"])),
             },
         }
         if name == "wall":
@@ -250,6 +261,7 @@ def check_case(case_dir: Path, time: str | None = None) -> dict:
         "extents": extents,
         "sub_cell_levels": _read(t, "uniGasSubCellLevels", n),
         "time_step_mct_ratio": _read(t, f"timeStepMCTRatio_{f}", n),
+        "kn_gll": _read(t, "KnGLL", n, required=False),
         "number_density": rho,
         "rel_grad": relative_gradients(centres, owner, neighbour, rho_n=rho,
                                        temperature=temperature, velocity=velocity,
@@ -333,7 +345,7 @@ RESOLUTION_FIELDS = {
     "spacing": ("DSMC effective collision spacing / mean free path", "spacing / mfp",
                 (1.0e-2, 10.0), True, "magma"),
     "gradient": ("USP cell gradient number G", "G", (1.0e-3, 10.0), True, "magma"),
-    "split": ("USP cells the sampled Kn_GLL would make DSMC", "flagged (1)", (0.0, 1.0), False,
+    "split": ("USP cells with unsmoothed sampled Kn_GLL > breakdown_max", "flagged (1)", (0.0, 1.0), False,
               "Reds"),
 }
 RESOLUTION_KEYS = {"model": "model", "spacing": "spacing", "gradient": "gradient", "split": "split"}

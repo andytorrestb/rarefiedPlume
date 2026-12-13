@@ -22,7 +22,7 @@ HEATMAP_REGIONS = ("impingement", "wall", "all")
 HEATMAP_METRICS = {
     "dsmc_spacing_frac_over": "DSMC cells over the spacing/mfp gate",
     "usp_G_frac_over": "USP cells over the gradient-number limit",
-    "usp_split_flagged_frac": "USP cells the sampled Kn_GLL would make DSMC",
+    "usp_split_flagged_frac": "USP cells with unsmoothed sampled Kn_GLL > breakdown_max",
 }
 
 
@@ -66,6 +66,8 @@ def family_table(cases_dir: Path) -> pd.DataFrame:
                 "usp_G_frac_over": _get(g, "fraction_over_limit"),
                 "usp_split_flagged_frac": (np.nan if u["split_flagged_fraction"] is None
                                            else float(u["split_flagged_fraction"])),
+                "usp_kn_gll_sampled_p95": _get(u.get("kn_gll_sampled"), "p95"),
+                "usp_kn_gll_solver_p95": _get(u.get("kn_gll_solver"), "p95"),
                 "wall_extent_over_mfp_p95": _get(r.get("wall_normal_extent_over_mfp"), "p95"),
             })
     return pd.DataFrame(rows)

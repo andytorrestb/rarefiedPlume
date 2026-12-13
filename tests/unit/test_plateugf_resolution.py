@@ -204,3 +204,32 @@ def test_resolution_slices_free_twin(tmp_path):
     centres, volumes, cells = _slice_cells()
     written = res.draw_maps(centres, volumes, cells, tmp_path, label="free", plate=None)
     assert len(written) == 8
+
+
+# --------------------------------------------------------------------------- #
+# Final review fixes
+# --------------------------------------------------------------------------- #
+
+def test_assess_reports_sampled_and_solver_kn_gll():
+    fields = _fields(kn_gll=np.array([0.2, 0.2, 0.04, 0.05, 0.06]))
+    usp = res.assess_arrays(fields, n0=1e20, limits=LIMITS, regions=_regions())["regions"]["all"]["usp"]
+    assert usp["kn_gll_sampled"]["max"] == pytest.approx(0.5)      # mfp 1 x max rel 0.5
+    assert usp["kn_gll_solver"]["max"] == pytest.approx(0.06)
+    assert usp["kn_gll_solver"]["fraction_over_limit"] == pytest.approx(1.0 / 3.0)
+
+
+def test_assess_without_solver_kn_gll_reports_none():
+    usp = res.assess_arrays(_fields(), n0=1e20, limits=LIMITS, regions=_regions())["regions"]["all"]["usp"]
+    assert usp["kn_gll_solver"] is None
+
+
+def test_masked_triangulation_keeps_points_and_hides_nan_triangles():
+    from plumetools.plateugf.viz import masked_triangulation
+    rng = np.random.default_rng(1)
+    x, w = rng.uniform(0, 1, 40), rng.uniform(0, 1, 40)
+    values = np.where(x > 0.5, np.nan, 1.0)
+    tri, filled = masked_triangulation(x, w, values, fill=0.5)
+    assert tri.x.size == 40
+    shown = tri.triangles[~tri.mask]
+    assert np.isfinite(values[shown]).all()
+    assert np.isfinite(filled).all()

@@ -92,6 +92,21 @@ def read(case_dir: Path, time: str) -> dict:
     }
 
 
+def masked_triangulation(x, w, values, *, fill: float):
+    """A triangulation of ALL the points, hiding triangles with a non-finite vertex.
+
+    Re-triangulating only the finite points would fill their convex hull and
+    paint over the gaps (e.g. the empty wake). Returns the triangulation and
+    ``values`` with non-finite entries set to ``fill`` (never shown).
+    """
+    from matplotlib.tri import Triangulation
+    values = np.asarray(values, dtype=float)
+    finite = np.isfinite(values)
+    tri = Triangulation(np.asarray(x, dtype=float), np.asarray(w, dtype=float))
+    tri.set_mask(~finite[tri.triangles].all(axis=1))
+    return tri, np.where(finite, values, fill)
+
+
 def draw(data: dict, out_dir: Path, *, label: str, plate: tuple, fields: dict = FIELDS,
          keys: dict = _KEYS, prefix: str = "slice") -> list[Path]:
     """One image per ``fields`` entry held in ``data``, on y = 0 and on z = 0.
@@ -116,16 +131,15 @@ def draw(data: dict, out_dir: Path, *, label: str, plate: tuple, fields: dict = 
             if keys[key] not in data:
                 continue
             values = np.asarray(data[keys[key]], dtype=float)[cells]
-            keep = np.isfinite(values)
-            if int(keep.sum()) < 3:
+            if int(np.isfinite(values).sum()) < 3:
                 continue
-            values = values[keep]
-            x, w = centres[cells, 0][keep], centres[cells, other][keep]
+            x, w = centres[cells, 0], centres[cells, other]
+            tri, values = masked_triangulation(x, w, values, fill=lo)
             norm = LogNorm(lo, hi) if log else Normalize(lo, hi)
             values = np.clip(np.where(values > 0, values, lo) if log else values, lo, hi)
             span_x, span_w = max(np.ptp(x), 1e-9), max(np.ptp(w), 1e-9)
             figure, axes = plt.subplots(figsize=(10.0, max(3.0, min(9.0, 10.0 * span_w / span_x)) + 1.0))
-            image = axes.tripcolor(x, w, values, norm=norm, cmap=cmap, shading="gouraud")
+            image = axes.tripcolor(tri, values, norm=norm, cmap=cmap, shading="gouraud")
             figure.colorbar(image, ax=axes, label=unit)
             axes.add_patch(Rectangle((x0, 0.0), x1 - x0, extent, fill=True,
                                      facecolor="0.85", edgecolor="k", lw=1.0))
