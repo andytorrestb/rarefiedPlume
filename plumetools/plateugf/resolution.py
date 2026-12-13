@@ -289,7 +289,8 @@ def _print_summary(result: dict) -> None:
 
 
 def main(argv=None) -> int:
-    """``python -m plumetools.plateugf resolution check <case_dir> [--time T]``."""
+    """``python -m plumetools.plateugf resolution check <case_dir> [--time T]``
+    or ``... resolution family <cases_dir> --output <dir>``."""
     import argparse
     import sys
     parser = argparse.ArgumentParser(prog="python -m plumetools.plateugf resolution")
@@ -297,7 +298,20 @@ def main(argv=None) -> int:
     check = steps.add_parser("check")
     check.add_argument("case_dir", type=Path)
     check.add_argument("--time")
+    family = steps.add_parser("family")
+    family.add_argument("cases_dir", type=Path)
+    family.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.step == "family":
+        from plumetools.plateugf.resolutionfamily import run
+        try:
+            written = run(args.cases_dir, args.output)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"resolution family: {exc}", file=sys.stderr)
+            return 2
+        for path in written:
+            print(f"    wrote {path}")
+        return 0
     try:
         result = check_case(args.case_dir, args.time)
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
