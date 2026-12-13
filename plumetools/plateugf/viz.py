@@ -92,9 +92,11 @@ def read(case_dir: Path, time: str) -> dict:
     }
 
 
-def draw(data: dict, out_dir: Path, *, label: str, plate: tuple) -> list[Path]:
-    """One image per ``FIELDS`` entry held in ``data``, on y = 0 and on z = 0.
-    ``plate = (x0, x1, y_half, z_half)``."""
+def draw(data: dict, out_dir: Path, *, label: str, plate: tuple, fields: dict = FIELDS,
+         keys: dict = _KEYS, prefix: str = "slice") -> list[Path]:
+    """One image per ``fields`` entry held in ``data``, on y = 0 and on z = 0.
+    ``plate = (x0, x1, y_half, z_half)``. Non-finite values are left out (a
+    field defined only on some cells); a plane with fewer than 3 is skipped."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -110,11 +112,15 @@ def draw(data: dict, out_dir: Path, *, label: str, plate: tuple) -> list[Path]:
         cells = touching(centres, volumes, axis)
         if int(cells.sum()) < 3:
             continue
-        x, w = centres[cells, 0], centres[cells, other]
-        for key, (title, unit, (lo, hi), log, cmap) in FIELDS.items():
-            if _KEYS[key] not in data:
+        for key, (title, unit, (lo, hi), log, cmap) in fields.items():
+            if keys[key] not in data:
                 continue
-            values = np.asarray(data[_KEYS[key]])[cells]
+            values = np.asarray(data[keys[key]], dtype=float)[cells]
+            keep = np.isfinite(values)
+            if int(keep.sum()) < 3:
+                continue
+            values = values[keep]
+            x, w = centres[cells, 0][keep], centres[cells, other][keep]
             norm = LogNorm(lo, hi) if log else Normalize(lo, hi)
             values = np.clip(np.where(values > 0, values, lo) if log else values, lo, hi)
             span_x, span_w = max(np.ptp(x), 1e-9), max(np.ptp(w), 1e-9)
@@ -128,7 +134,7 @@ def draw(data: dict, out_dir: Path, *, label: str, plate: tuple) -> list[Path]:
             axes.set_aspect("equal", adjustable="box")
             axes.set_title(f"{title} on {plane[0]} = 0 -- {label}", fontsize=10)
             figure.tight_layout()
-            path = out_dir / f"slice-{key}-{plane}.png"
+            path = out_dir / f"{prefix}-{key}-{plane}.png"
             figure.savefig(path, dpi=130)
             plt.close(figure)
             written.append(path)

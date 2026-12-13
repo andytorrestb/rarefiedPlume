@@ -171,3 +171,36 @@ def test_plate_context():
     assert ctx["standoff_m"] == 5.0
     assert ctx["plate"] == (5.0, 5.25, 17.07, 5.94)
     assert ctx["wall_patch"] == "plate"
+
+
+# --------------------------------------------------------------------------- #
+# Task 3: slice maps
+# --------------------------------------------------------------------------- #
+
+def _slice_cells(n=60):
+    rng = np.random.default_rng(0)
+    centres = np.column_stack([rng.uniform(0.01, 7, n), rng.uniform(0, 0.004, n),
+                               rng.uniform(0.01, 8, n)])
+    centres[n // 2:, [1, 2]] = centres[n // 2:, [2, 1]]
+    model = np.where(np.arange(n) % 2 == 0, 0.0, 1.0)
+    model[:4] = np.nan                                   # excluded cells
+    cells = {"collision_model_id": model,
+             "gradient_number": np.where(model == 0, rng.uniform(1e-3, 1, n), np.nan),
+             "effective_spacing_over_mfp": np.where(model == 1, rng.uniform(0.01, 5, n), np.nan),
+             "split_flagged": (model == 0) & (rng.uniform(size=n) > 0.5)}
+    return centres, np.full(n, 1e-6), cells
+
+
+def test_resolution_slices_written(tmp_path):
+    centres, volumes, cells = _slice_cells()
+    written = res.draw_maps(centres, volumes, cells, tmp_path, label="synthetic",
+                            plate=(5.0, 5.25, 17.07, 5.94))
+    names = sorted(p.name for p in written)
+    assert names == sorted(f"resolution-{f}-{p}.png"
+                           for f in ("model", "spacing", "gradient", "split") for p in ("y0", "z0"))
+
+
+def test_resolution_slices_free_twin(tmp_path):
+    centres, volumes, cells = _slice_cells()
+    written = res.draw_maps(centres, volumes, cells, tmp_path, label="free", plate=None)
+    assert len(written) == 8
