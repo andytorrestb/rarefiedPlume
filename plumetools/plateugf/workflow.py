@@ -394,6 +394,9 @@ def main(argv=None) -> int:
     if argv[:1] == ["autostop"]:   # its own subcommands (check, apply, status, replay)
         from plumetools.plateugf import autostop
         return autostop.main(argv[1:])
+    if argv[:1] == ["resolution"]:   # its own subcommands (check, family)
+        from plumetools.plateugf import resolution
+        return resolution.main(argv[1:])
     args = build_parser().parse_args(argv)
 
     if args.step == "diagnostics" and args.diag_step == "family":

@@ -125,3 +125,49 @@ def test_empty_and_sentinel_cells_are_excluded_and_counted():
     for value in _walk({k: v for k, v in doc.items() if k != "_cells"}):
         if isinstance(value, float):
             assert math.isfinite(value)
+
+
+# --------------------------------------------------------------------------- #
+# Task 2: reading a case
+# --------------------------------------------------------------------------- #
+
+def _time_dir(case, name, files):
+    t = case / name
+    t.mkdir(parents=True)
+    for f in files:
+        (t / f).write_text("x")
+
+
+def test_picks_newest_complete_time(tmp_path):
+    from plumetools.plateugf.post import PostError
+    _time_dir(tmp_path, "0", ["C", "V", "uniGasCollisionModelId"])
+    _time_dir(tmp_path, "0.1", ["C", "V", "uniGasCollisionModelId"])
+    _time_dir(tmp_path, "0.2", ["V", "uniGasCollisionModelId"])
+    assert res.judged_time(tmp_path) == "0.1"
+    (tmp_path / "0.1" / "V").unlink()
+    with pytest.raises(PostError, match="C"):
+        res.judged_time(tmp_path)
+
+
+def _cfg(plate, meta):
+    from types import SimpleNamespace
+    return SimpleNamespace(plate=plate, meta=meta,
+                           nozzle=SimpleNamespace(exit_diameter_m=0.2),
+                           mesh=SimpleNamespace(patch_names={"plate": "plate"}))
+
+
+def test_free_twin_context():
+    ctx = res.geometry_context(_cfg(None, {"standoff_over_D": 25, "case_name": "Kn0p01_free"}))
+    assert ctx["standoff_m"] == pytest.approx(5.0)
+    assert ctx["plate"] is None
+    assert ctx["wall_patch"] is None
+    assert ctx["label"] == "Kn0p01_free"
+
+
+def test_plate_context():
+    from types import SimpleNamespace
+    plate = SimpleNamespace(standoff_m=5.0, thickness_m=0.25, size_y_m=34.14, size_z_m=11.88)
+    ctx = res.geometry_context(_cfg(plate, {"case_name": "Kn0p01_zD25"}))
+    assert ctx["standoff_m"] == 5.0
+    assert ctx["plate"] == (5.0, 5.25, 17.07, 5.94)
+    assert ctx["wall_patch"] == "plate"

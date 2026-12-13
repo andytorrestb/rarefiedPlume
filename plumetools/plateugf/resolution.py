@@ -26,7 +26,7 @@ unknown model id are excluded from every metric and counted.
 """
 from __future__ import annotations
 
-import math
+from pathlib import Path
 
 import numpy as np
 
@@ -158,3 +158,148 @@ def assess_arrays(fields: dict, *, n0: float, limits: dict, regions: dict) -> di
             "split_flagged": split,
         },
     }
+
+
+# --------------------------------------------------------------------------- #
+# reading a case
+# --------------------------------------------------------------------------- #
+
+#: A time is judged only if it holds these (Allpost writes C and V).
+REQUIRED_FIELDS = ("C", "V", "uniGasCollisionModelId")
+REPORT = Path("results") / "resolution.yaml"
+
+
+def judged_time(case_dir: Path) -> str:
+    """The newest time directory holding every one of :data:`REQUIRED_FIELDS`."""
+    from plumetools.plateugf.post import PostError, _times
+    case_dir = Path(case_dir)
+    times = [name for _, name in _times(case_dir)]
+    for name in reversed(times):
+        if all((case_dir / name / f).is_file() for f in REQUIRED_FIELDS):
+            return name
+    if not times:
+        raise PostError(f"{case_dir} has no time directory after 0")
+    missing = [f for f in REQUIRED_FIELDS if not (case_dir / times[-1] / f).is_file()]
+    raise PostError(f"no time in {case_dir} holds {', '.join(REQUIRED_FIELDS)}; "
+                    f"the newest ({times[-1]}) lacks {', '.join(missing)} "
+                    f"(Allpost writes C and V)")
+
+
+def geometry_context(cfg) -> dict:
+    """Stand-off, plate outline and wall patch of a plate case or of a free twin."""
+    plate = cfg.plate
+    if plate is None:
+        standoff = float(cfg.meta["standoff_over_D"]) * float(cfg.nozzle.exit_diameter_m)
+        outline, wall = None, None
+    else:
+        standoff = float(plate.standoff_m)
+        outline = (standoff, standoff + float(plate.thickness_m),
+                   0.5 * float(plate.size_y_m), 0.5 * float(plate.size_z_m))
+        wall = cfg.mesh.patch_names["plate"]
+    return {"standoff_m": standoff, "plate": outline, "wall_patch": wall,
+            "label": str(cfg.meta.get("case_name", ""))}
+
+
+def _limits(cfg, settings) -> dict:
+    from plumetools.cai2012ugf.verdict import resolve_limits
+    v = settings.verdict
+    gates = resolve_limits(v, cfg.checks)
+    return {
+        "max_effective_spacing_over_mfp": gates["max_effective_spacing_over_mfp"],
+        "dsmc_sub_cell_target": float(settings.adaptive.max_sub_cell_size_mfp_ratio),
+        "max_time_step_mct_ratio": float(v.max_time_step_mct_ratio),
+        "min_particles_per_dsmc_cell": gates["min_particles_per_dsmc_cell"],
+        "occupancy_floor_n_over_n0": float(v.occupancy_floor_n_over_n0),
+        "max_usp_gradient_number": USP_GRADIENT_LIMIT,
+        "breakdown_max": float(settings.decomposition.breakdown_max),
+    }
+
+
+def check_case(case_dir: Path, time: str | None = None) -> dict:
+    """Assess ``case_dir`` at ``time`` and write ``results/resolution.yaml``."""
+    import yaml
+    from plumetools.cai2012ugf.settings import load_settings
+    from plumetools.cai2012ugf.verdict import _read, mesh_extents
+    from plumetools.mesh.boundary import read_boundary
+    from plumetools.nozzleplume import exitstate
+    from plumetools.nozzleplume.config import load_case_config
+    from plumetools.rarefaction.foam import _mesh_topology
+
+    case_dir = Path(case_dir)
+    cfg, settings = load_case_config(case_dir), load_settings(case_dir)
+    ctx = geometry_context(cfg)
+    time = time or judged_time(case_dir)
+    t = case_dir / time
+    f = settings.fields.mean_field
+
+    owner, neighbour, _ = _mesh_topology(case_dir)
+    extents = mesh_extents(case_dir)
+    n = extents.shape[0]
+    centres = _read(t, "C", n).reshape(-1, 3)
+    rho = _read(t, f"rhoN_{f}", n)
+    temperature = _read(t, f"translationalT_{f}", n)
+    velocity = _read(t, f"UMean_{f}", n).reshape(-1, 3)
+    wall_cells = np.empty(0, dtype=np.int64)
+    if ctx["wall_patch"]:
+        patch = read_boundary(case_dir)[ctx["wall_patch"]]
+        wall_cells = np.asarray(owner[patch.start_face:patch.start_face + patch.n_faces])
+    fields = {
+        "collision_model_id": _read(t, "uniGasCollisionModelId", n),
+        "particles": np.where(rho > 0, _read(t, f"uniGasRhoNMean_{f}", n), 0.0),
+        "mfp": _read(t, f"variableHardSphereMeanFreePath_{f}", n),
+        "extents": extents,
+        "sub_cell_levels": _read(t, "uniGasSubCellLevels", n),
+        "time_step_mct_ratio": _read(t, f"timeStepMCTRatio_{f}", n),
+        "number_density": rho,
+        "rel_grad": relative_gradients(centres, owner, neighbour, rho_n=rho,
+                                       temperature=temperature, velocity=velocity,
+                                       molecular_mass_kg=cfg.gas.molecular_mass_kg),
+    }
+    result = assess_arrays(
+        fields, n0=exitstate.from_config(cfg).number_density_per_m3,
+        limits=_limits(cfg, settings),
+        regions=region_masks(centres, standoff_m=ctx["standoff_m"], wall_cells=wall_cells))
+    report = {"case": ctx["label"] or case_dir.resolve().name, "time": time,
+              "standoff_m": ctx["standoff_m"],
+              "limits": result["limits"], "regions": result["regions"]}
+    path = case_dir / REPORT
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# GENERATED by plumetools.plateugf.resolution -- mesh/time-step "
+                    "resolution by cell type and region.\n"
+                    + yaml.safe_dump(report, sort_keys=False), encoding="utf-8", newline="\n")
+    result.update(report, path=path, centres=centres, volumes=_read(t, "V", n), context=ctx)
+    return result
+
+
+def _print_summary(result: dict) -> None:
+    def g(stats, key):
+        value = (stats or {}).get(key)
+        return "-" if value is None else f"{value:.3g}"
+    for name, r in result["regions"].items():
+        d, u = r["dsmc"], r["usp"]
+        print(f"  {name:11s} cells {r['cells']:7d} (dsmc {d['cells']}, usp {u['cells']}, "
+              f"excluded {r['excluded']}) | dsmc spacing/mfp p95 "
+              f"{g(d['effective_spacing_over_mfp'], 'p95')} max {g(d['effective_spacing_over_mfp'], 'max')}"
+              f", dt/tau max {g(d['time_step_mct_ratio'], 'max')} | usp G p95 "
+              f"{g(u['gradient_number'], 'p95')} max {g(u['gradient_number'], 'max')}"
+              f", split flagged {u['split_flagged']}")
+
+
+def main(argv=None) -> int:
+    """``python -m plumetools.plateugf resolution check <case_dir> [--time T]``."""
+    import argparse
+    import sys
+    parser = argparse.ArgumentParser(prog="python -m plumetools.plateugf resolution")
+    steps = parser.add_subparsers(dest="step", required=True)
+    check = steps.add_parser("check")
+    check.add_argument("case_dir", type=Path)
+    check.add_argument("--time")
+    args = parser.parse_args(argv)
+    try:
+        result = check_case(args.case_dir, args.time)
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
+        print(f"resolution: {args.case_dir}: {exc}", file=sys.stderr)
+        return 2
+    print(f"{result['case']} t = {result['time']}: wrote {result['path']}")
+    _print_summary(result)
+    return 0
