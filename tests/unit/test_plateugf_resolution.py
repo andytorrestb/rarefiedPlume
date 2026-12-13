@@ -1,0 +1,127 @@
+"""Mesh/time-step resolution of the hybrid USP-DSMC plate cases."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from plumetools.cai2012ugf.verdict import SENTINEL
+from plumetools.plateugf import resolution as res
+
+K_B = 1.380649e-23
+M_AR = 6.63e-26
+
+# A 1-D chain of five cells along x, 1 m apart, faces (0,1) (1,2) (2,3) (3,4).
+CENTRES = np.column_stack([np.arange(5) + 0.5, np.zeros(5), np.zeros(5)])
+OWNER = np.array([0, 1, 2, 3])
+NEIGHBOUR = np.array([1, 2, 3, 4])
+
+
+def _walk(doc):
+    if isinstance(doc, dict):
+        for v in doc.values():
+            yield from _walk(v)
+    elif isinstance(doc, (list, tuple)):
+        for v in doc:
+            yield from _walk(v)
+    else:
+        yield doc
+
+
+def test_face_gradient_matches_linear_profile():
+    values = 2.0 * CENTRES[:, 0] + 1.0
+    grad = res.face_gradients(CENTRES, OWNER, NEIGHBOUR, values, np.ones(5, bool))
+    np.testing.assert_allclose(grad, 2.0)
+
+
+def test_empty_neighbour_does_not_create_gradient():
+    values = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+    valid = np.array([True, True, True, True, False])
+    grad = res.face_gradients(CENTRES, OWNER, NEIGHBOUR, values, valid)
+    assert grad[3] == 0.0
+
+
+def test_velocity_gradient_uses_thermal_speed_floor():
+    speed = np.array([0.0, 0.0, 1.0, 1.0, 1.0])
+    velocity = np.column_stack([speed, np.zeros(5), np.zeros(5)])
+    rel = res.relative_gradients(CENTRES, OWNER, NEIGHBOUR, rho_n=np.full(5, 1e20),
+                                 temperature=np.full(5, 300.0), velocity=velocity,
+                                 molecular_mass_kg=M_AR)
+    u0 = math.sqrt(2.0 * K_B * 300.0 / M_AR)
+    assert rel[1, 2] == pytest.approx(1.0 / u0, rel=1e-9)
+
+
+def test_relative_gradients_nan_without_gas():
+    rho = np.full(5, 1e20)
+    rho[2] = 0.0
+    rel = res.relative_gradients(CENTRES, OWNER, NEIGHBOUR, rho_n=rho,
+                                 temperature=np.full(5, 300.0), velocity=np.zeros((5, 3)),
+                                 molecular_mass_kg=M_AR)
+    assert np.isnan(rel[2]).all()
+    assert np.isfinite(np.delete(rel, 2, axis=0)).all()
+
+
+def test_region_masks_split_along_axis():
+    masks = res.region_masks(CENTRES, standoff_m=4.0, wall_cells=np.array([3]))
+    assert masks["plume"].tolist() == [True, True, True, False, False]
+    assert masks["wall"].tolist() == [False, False, False, True, False]
+    assert not masks["impingement"].any()
+    assert masks["downstream"].tolist() == [False, False, False, False, True]
+    assert masks["all"].all()
+
+
+def test_free_twin_regions_have_no_wall():
+    masks = res.region_masks(CENTRES, standoff_m=4.0, wall_cells=np.array([], dtype=int))
+    assert masks["wall"].sum() == 0
+    assert masks["impingement"].tolist() == [False, False, False, True, False]
+
+
+LIMITS = {"max_effective_spacing_over_mfp": 1.0, "dsmc_sub_cell_target": 0.5,
+          "max_time_step_mct_ratio": 0.2, "min_particles_per_dsmc_cell": 5.0,
+          "occupancy_floor_n_over_n0": 1e-3, "max_usp_gradient_number": 0.2,
+          "breakdown_max": 0.05}
+
+
+def _fields(**over):
+    rel = np.zeros((5, 3))
+    rel[2, 0], rel[3, 1], rel[4, 2] = 0.1, 0.5, 0.1
+    fields = {
+        "collision_model_id": np.array([1.0, 1.0, 0.0, 0.0, 0.0]),
+        "particles": np.full(5, 50.0),
+        "mfp": np.ones(5),
+        "extents": np.ones((5, 3)),
+        "sub_cell_levels": np.full((5, 3), 4.0),
+        "time_step_mct_ratio": np.full(5, 0.1),
+        "number_density": np.full(5, 1e20),
+        "rel_grad": rel,
+    }
+    fields.update(over)
+    return fields
+
+
+def _regions(n=5):
+    return res.region_masks(CENTRES[:n], standoff_m=4.0, wall_cells=np.array([], dtype=int))
+
+
+def test_assess_dsmc_and_usp_metrics():
+    doc = res.assess_arrays(_fields(), n0=1e20, limits=LIMITS, regions=_regions())
+    usp = doc["regions"]["all"]["usp"]
+    assert usp["cells"] == 3
+    assert usp["gradient_number"]["max"] == pytest.approx(0.5)
+    assert usp["gradient_number"]["fraction_over_limit"] == pytest.approx(1.0 / 3.0)
+    assert usp["split_flagged"] == 3
+    assert doc["regions"]["all"]["dsmc"]["cells"] == 2
+
+
+def test_empty_and_sentinel_cells_are_excluded_and_counted():
+    fields = _fields(
+        number_density=np.array([0.0, 1e20, 1e20, 1e20, 1e20]),
+        mfp=np.array([1.0, SENTINEL, 1.0, 1.0, 1.0]),
+        collision_model_id=np.array([1.0, 1.0, 2.0, 0.0, 0.0]),
+    )
+    doc = res.assess_arrays(fields, n0=1e20, limits=LIMITS, regions=_regions())
+    assert doc["regions"]["all"]["excluded"] == 3
+    for value in _walk({k: v for k, v in doc.items() if k != "_cells"}):
+        if isinstance(value, float):
+            assert math.isfinite(value)
